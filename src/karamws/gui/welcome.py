@@ -146,7 +146,7 @@ class WelcomeDialog(Adw.Dialog):
         box.append(group)
         box.append(Gtk.Label(
             label=f"Saved to {display_path(install_target(), Path.home())}. The download carries on in the "
-                  "background if you close this guide. You can also do it later from the menu: Download Browser.",
+                  "background if you close this guide. You can also do it later in Preferences, under Browser.",
             wrap=True, xalign=0, css_classes=["caption", "dim-label"],
         ))
         return _scrolled(box)
@@ -179,7 +179,7 @@ class WelcomeDialog(Adw.Dialog):
             description = "Paste a link and press Start. Pages that need JavaScript are ready too."
         else:
             description = ("Paste a link and press Start. Pages that need JavaScript will need the browser: "
-                           "download it any time from the menu.")
+                           "download it any time in Preferences, under Browser.")
         self._finish.set_description(description)
 
     def _on_event(self, event: BrowserEvent) -> None:

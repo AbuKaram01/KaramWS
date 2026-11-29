@@ -140,5 +140,5 @@ def test_every_entry_of_the_menu_is_an_action_the_application_defines():
     for label, action in _MENU_ITEMS:
         assert action.startswith("app.") and application.lookup_action(action.removeprefix("app.")), label
     assert [label for label, _ in _MENU_ITEMS] == [
-        "Download Browser…", "History", "Preferences", "Welcome Guide", "About",
+        "History", "Preferences", "Welcome Guide", "About", "Quit",
     ]

@@ -43,7 +43,6 @@ class Application(Adw.Application):
         self._create_action("quit", lambda *_: self.quit(), ["<primary>q"])
         self._create_action("about", self._on_about_action)
         self._create_action("preferences", self._on_preferences_action, ["<primary>comma"])
-        self._create_action("download-browser", self._on_preferences_action)
         self._create_action("welcome", self._on_welcome_action)
         self._create_action("history", self._on_history_action, ["<primary>h"])
         # What clicking a "job finished" notification runs: bring the window back.

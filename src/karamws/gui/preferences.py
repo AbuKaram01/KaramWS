@@ -52,7 +52,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
         page = Adw.PreferencesPage()
         self.add(page)
-        # The browser comes first: "Download Browser…" in the menu opens this dialog with it in view.
+        # The browser comes first: it is the one setting a run can depend on, and the welcome guide points here.
         page.add(self._browser_group(config, downloads))
         page.add(self._articles_group(config))
         page.add(self._notifications_group(config))

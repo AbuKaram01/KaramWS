@@ -176,6 +176,14 @@ def test_the_welcome_guide_has_the_three_pages_and_walks_through_them():
     assert dialog._next.get_label() in ("Next", "Skip for Now")
 
 
+def test_the_welcome_guide_sends_the_user_to_preferences_for_the_browser_since_the_menu_has_no_entry(monkeypatch):
+    from karamws.gui import welcome
+
+    monkeypatch.setattr(welcome, "chromium_ready", lambda: False)
+    dialog = WelcomeDialog(BrowserDownloads(), app_icon=APP_ID)
+    assert "in Preferences, under Browser" in dialog._finish.get_description()
+
+
 def test_the_folder_chosen_in_the_welcome_guide_is_saved(tmp_path):
     dialog = WelcomeDialog(BrowserDownloads(), app_icon=APP_ID)
     dialog._on_folder_chosen(tmp_path)

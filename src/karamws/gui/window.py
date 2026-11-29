@@ -25,11 +25,11 @@ _NOTIFICATION_ID = "scrape-finished"
 
 # The entries of the header-bar menu as (label, application action). The application defines the actions.
 _MENU_ITEMS = [
-    ("Download Browser…", "app.download-browser"),
     ("History", "app.history"),
     ("Preferences", "app.preferences"),
     ("Welcome Guide", "app.welcome"),
     ("About", "app.about"),
+    ("Quit", "app.quit"),
 ]
 
 
