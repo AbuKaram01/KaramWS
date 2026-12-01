@@ -34,8 +34,6 @@ class AppConfig:
 
     # Where the articles are saved; empty = the default folder (Documents/Articles), chosen by the interface.
     output_dir: str = ""
-    # Stop after this many articles; 0 = no limit.
-    max_articles: int = 0
     request_delay_seconds: float = 1.0
     respect_robots: bool = True
     use_browser_fallback: bool = True
@@ -60,7 +58,6 @@ class AppConfig:
         """What the engine is told for a run, from these settings."""
         return ScraperConfig(
             request_delay_seconds=max(self.request_delay_seconds, 0.0),
-            max_articles=self.max_articles if self.max_articles > 0 else None,
             respect_robots=self.respect_robots,
             use_browser_fallback=self.use_browser_fallback,
         )

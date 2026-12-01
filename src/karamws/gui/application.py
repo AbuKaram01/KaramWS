@@ -124,7 +124,7 @@ class Application(Adw.Application):
             developer_name="AbuKaram01",
             developers=["AbuKaram01"],
             copyright="© 2026 AbuKaram01",
-            comments="Save the articles of a page, a section or a whole website as Markdown files.",
+            comments="Save web articles as Markdown files, from their links.",
             website=WEBSITE,
             issue_url=f"{WEBSITE}/issues",
             license_type=Gtk.License.AGPL_3_0,

@@ -5,25 +5,15 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from ..core import ScraperConfig, UrlKind
+from ..core import ScraperConfig
+from ..core.links import normalize_url, parse_links
+
+__all__ = ["ScrapeRequest", "normalize_url", "parse_links"]
 
 
 @dataclass(frozen=True)
 class ScrapeRequest:
-    url: str
-    kind: UrlKind | None
+    urls: tuple[str, ...]  # the link of every article to save, in the order they were added
     output_dir: Path
     config: ScraperConfig
-
-
-def normalize_url(text: str) -> str | None:
-    """Accept what people actually type: 'example.com/post' becomes 'https://example.com/post'."""
-    text = text.strip()
-    if not text or " " in text:
-        return None
-    if "://" not in text:
-        text = f"https://{text}"
-    parts = urlsplit(text)
-    return text if parts.scheme in ("http", "https") and parts.netloc else None

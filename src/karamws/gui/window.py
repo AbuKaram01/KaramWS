@@ -9,7 +9,7 @@ from gi.repository import Adw, Gio, Gtk
 
 from .. import winsupport
 from ..config import AppConfig
-from ..core import ScrapeStatus, UrlKind
+from ..core import ScrapeStatus
 from ..core.history import HistoryEntry, new_entry
 from .form import LinkForm
 from .history_dialog import HistoryDialog
@@ -45,7 +45,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._request: ScrapeRequest | None = None
         self._history_dialog: HistoryDialog | None = None
 
-        self._form = LinkForm(on_submit=self._on_action_clicked)
+        self._form = LinkForm(notify=self.show_toast)
         self._results = ResultsView(on_open_folder=self._open_output_folder)
         self._action_button = Gtk.Button(halign=Gtk.Align.CENTER)
         self._action_button.connect("clicked", lambda _button: self._on_action_clicked())
@@ -146,7 +146,7 @@ class MainWindow(Adw.ApplicationWindow):
             return
         request = self._request
         entry = new_entry(
-            request.url, request.kind.value if request.kind else "auto", str(request.output_dir),
+            request.urls, str(request.output_dir),
             counts[ScrapeStatus.SAVED], counts[ScrapeStatus.SKIPPED], counts[ScrapeStatus.FAILED], outcome,
         )
         self.get_application().history.add(entry, config.history_keep)
@@ -158,8 +158,7 @@ class MainWindow(Adw.ApplicationWindow):
         if self._worker is not None:
             self.show_toast("Wait for the current job to finish.")
             return False
-        kind = None if entry.kind == "auto" else UrlKind(entry.kind)
-        self._form.set_fields(entry.url, kind, Path(entry.output_dir))
+        self._form.set_fields(entry.urls, Path(entry.output_dir))
         return True
 
     # --- Telling the user ---

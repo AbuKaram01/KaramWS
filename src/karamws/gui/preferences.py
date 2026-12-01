@@ -13,7 +13,6 @@ from ..core.history import HistoryStore
 from .browser_download import BrowserDownloads, BrowserRow
 from .widgets import confirm_clear_history
 
-_MAX_ARTICLES_LIMIT = 100_000
 _MAX_DELAY_SECONDS = 30
 
 
@@ -74,10 +73,6 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _articles_group(self, config: AppConfig) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title="Articles", description="How a run behaves.")
-        group.add(_spin_row(
-            "Stop after this many articles", "0 means no limit",
-            config.max_articles, (0, _MAX_ARTICLES_LIMIT, 10), "max_articles",
-        ))
         group.add(_spin_row(
             "Pause between requests (seconds)", "Be kind to the sites you read",
             config.request_delay_seconds, (0, _MAX_DELAY_SECONDS, 0.5), "request_delay_seconds", digits=1,

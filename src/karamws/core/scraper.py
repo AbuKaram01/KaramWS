@@ -1,21 +1,16 @@
 # SPDX-FileCopyrightText: 2026 AbuKaram01
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Ties discovery, fetching, extraction and storage together.
+"""Ties fetching, extraction and storage together: it saves the articles whose links it is given.
 
 Nothing here prints or reads input: scrape() yields ScrapeEvent objects, so a
 command line, a GUI or a test can all drive it the same way.
 """
 
-import itertools
-from collections.abc import Callable, Iterator, Sequence
-from functools import partial
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import TypeVar
 
-from .classifier import classify_page, is_homepage
 from .config import CRAWLER_NAME, ScraperConfig
-from .discovery import article_links, listing_page_url, site_article_urls
 from .extractor import ArticleExtractor
 from .fetching import (
     BrowserFetcher,
@@ -25,10 +20,8 @@ from .fetching import (
     PoliteFetcher,
     RobotsChecker,
 )
-from .models import ScrapeEvent, ScrapeStatus, UrlKind
+from .models import Article, ScrapeEvent, ScrapeStatus
 from .storage import ArticleStore
-
-Parsed = TypeVar("Parsed")
 
 
 class Scraper:
@@ -52,84 +45,42 @@ class Scraper:
         for fetcher in self._fetchers:
             fetcher.close()
 
-    def scrape(self, url: str, kind: UrlKind | None = None) -> Iterator[ScrapeEvent]:
-        """Yield one event per article. Stop iterating to cancel."""
-        try:
-            kind = kind or self._detect_kind(url)
-            article_urls = itertools.islice(
-                self._discover(url, kind), self._config.max_articles
-            )
-            for article_url in article_urls:
-                yield self._scrape_article(article_url)
-        except FetchError as error:
-            yield ScrapeEvent(ScrapeStatus.FAILED, url, str(error))
+    def scrape(self, urls: Iterable[str]) -> Iterator[ScrapeEvent]:
+        """Yield one event per link, in the order given; a link given twice is saved once.
 
-    def _detect_kind(self, url: str) -> UrlKind:
-        if is_homepage(url):
-            return UrlKind.SITE
-        html = self._fetch_and_parse(url, lambda page: page)
-        return classify_page(url, html)
+        Every link is the link of one article: nothing is searched for. A link that cannot be
+        read is reported and the next one goes on. Stop iterating to cancel.
+        """
+        if isinstance(urls, str):  # checked now, not when the first event is asked for
+            raise TypeError("scrape() takes the links as a list, not as one string")
+        return self._scrape_each(dict.fromkeys(urls))
 
-    def _discover(self, url: str, kind: UrlKind) -> Iterator[str]:
-        if kind is UrlKind.ARTICLE:
-            yield url
-        elif kind is UrlKind.SECTION:
-            yield from self._discover_section(url)
-        else:
-            yield from self._discover_site(url)
-
-    def _discover_site(self, site_url: str) -> Iterator[str]:
-        urls = site_article_urls(site_url)
-        if not urls:
-            raise FetchError(
-                f"No sitemap or feed found for {site_url}. Try the URL of a section instead."
-            )
-        yield from urls
-
-    def _discover_section(self, section_url: str) -> Iterator[str]:
-        seen: set[str] = set()
-        for page_number in range(1, self._config.max_listing_pages + 1):
-            page_url = listing_page_url(section_url, page_number)
-            try:
-                links = self._fetch_and_parse(
-                    page_url, partial(article_links, page_url=page_url)
-                )
-            except FetchError:
-                if page_number == 1:
-                    raise
-                return  # ran past the last page
-            new_links = [link for link in links if link not in seen]
-            if not new_links:
-                return
-            seen.update(new_links)
-            yield from new_links
+    def _scrape_each(self, urls: Iterable[str]) -> Iterator[ScrapeEvent]:
+        for url in urls:
+            yield self._scrape_article(url)
 
     def _scrape_article(self, url: str) -> ScrapeEvent:
         if self._store.contains(url):
             return ScrapeEvent(ScrapeStatus.SKIPPED, url, "already saved")
         try:
-            article = self._fetch_and_parse(
-                url, partial(self._extractor.extract, url=url)
-            )
+            article = self._fetch_article(url)
         except FetchError as error:
             return ScrapeEvent(ScrapeStatus.FAILED, url, str(error))
         return ScrapeEvent(ScrapeStatus.SAVED, url, str(self._store.save(article)))
 
-    def _fetch_and_parse(
-        self, url: str, parse: Callable[[str], Parsed | None]
-    ) -> Parsed:
-        """Fetch with each fetcher in turn until `parse` finds something in the page."""
+    def _fetch_article(self, url: str) -> Article:
+        """Fetch with each fetcher in turn until the page holds an article."""
         last_error = FetchError(f"No readable content at {url}")
         for fetcher in self._fetchers:
             try:
-                parsed = parse(fetcher.fetch(url))
+                article = self._extractor.extract(fetcher.fetch(url), url=url)
             except FetchError as error:
                 if error.is_not_found:
                     raise
                 last_error = error
                 continue
-            if parsed:
-                return parsed
+            if article:
+                return article
         raise last_error
 
 

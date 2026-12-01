@@ -61,12 +61,13 @@ def format_when(iso_time: str) -> str:
 
 
 def describe_history_entry(entry: HistoryEntry) -> EventRow:
-    """The row of a finished job in the history: its link, when and how it went."""
+    """The row of a finished job in the history: its first link, how many there were, when and how it went."""
     counts = Counter({
         ScrapeStatus.SAVED: entry.saved, ScrapeStatus.SKIPPED: entry.skipped, ScrapeStatus.FAILED: entry.failed,
     })
-    subtitle = f"{format_when(entry.started_at)} · {summarize(counts)}{_OUTCOME_LABELS.get(entry.outcome, '')}"
-    return EventRow(entry.url, subtitle, _OUTCOME_ICONS.get(entry.outcome, _OUTCOME_ICONS["done"]))
+    links = f"{len(entry.urls)} links · " if len(entry.urls) > 1 else ""
+    subtitle = f"{links}{format_when(entry.started_at)} · {summarize(counts)}{_OUTCOME_LABELS.get(entry.outcome, '')}"
+    return EventRow(entry.urls[0], subtitle, _OUTCOME_ICONS.get(entry.outcome, _OUTCOME_ICONS["done"]))
 
 
 def finish_headline(cancelled: bool, error: str | None) -> str:

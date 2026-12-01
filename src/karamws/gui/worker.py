@@ -43,7 +43,7 @@ class ScrapeWorker:
         error = None
         try:
             with build_scraper(self._request.output_dir, self._request.config) as scraper:
-                for event in scraper.scrape(self._request.url, self._request.kind):
+                for event in scraper.scrape(self._request.urls):
                     run_on_main_thread(self._on_event, event)
                     if self._cancelled.is_set():
                         break

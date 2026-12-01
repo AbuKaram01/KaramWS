@@ -10,9 +10,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__, winsupport
-from .core import ScrapeEvent, ScrapeStatus, ScraperConfig, UrlKind, build_scraper
+from .core import ScrapeEvent, ScrapeStatus, ScraperConfig, build_scraper
+from .core.links import normalize_url
 
-_AUTO = "auto"
 _INTERRUPTED_EXIT_CODE = 130
 
 
@@ -22,15 +22,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     config = ScraperConfig(
         request_delay_seconds=args.delay,
-        max_articles=args.limit,
         respect_robots=not args.ignore_robots,
         use_browser_fallback=not args.no_browser,
     )
-    kind = None if args.kind == _AUTO else UrlKind(args.kind)
     counts: Counter[ScrapeStatus] = Counter()
     try:
         with build_scraper(args.output, config) as scraper:
-            for event in scraper.scrape(args.url, kind):
+            for event in scraper.scrape(args.urls):
                 counts[event.status] += 1
                 print(_describe(event), flush=True)
     except KeyboardInterrupt:
@@ -58,15 +56,13 @@ def _make_output_safe() -> None:
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="karamws",
-        description="Save articles from a page, a section or a whole site as Markdown files.",
+        description="Save web articles as Markdown files, from their links.",
     )
     parser.add_argument("--version", action="version", version=f"KaramWS {__version__}")
-    parser.add_argument("url", help="An article, a section/category page, or a site's home page")
+    parser.add_argument("urls", nargs="+", metavar="URL", type=_link,
+                        help="The link of an article (give as many as you like)")
     parser.add_argument("-o", "--output", type=Path, default=Path("output"),
                         help="Folder to save into (default: ./output)")
-    parser.add_argument("--kind", choices=[_AUTO, *(kind.value for kind in UrlKind)],
-                        default=_AUTO, help="What the URL points to (default: detect it)")
-    parser.add_argument("--limit", type=int, help="Stop after this many articles")
     parser.add_argument("--delay", type=float, default=ScraperConfig.request_delay_seconds,
                         help="Seconds to wait between requests")
     parser.add_argument("--ignore-robots", action="store_true",
@@ -74,6 +70,14 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--no-browser", action="store_true",
                         help="Never fall back to a real browser for JavaScript pages")
     return parser.parse_args(argv)
+
+
+def _link(text: str) -> str:
+    """An argument as a link ('example.com/post' is taken as 'https://example.com/post'), or an error for argparse."""
+    link = normalize_url(text)
+    if link is None:
+        raise argparse.ArgumentTypeError(f"not a web link: {text!r}")
+    return link
 
 
 def _describe(event: ScrapeEvent) -> str:

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 AbuKaram01
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""KaramWS (Karam Web Scraper): saves the articles of a page, a section or a whole website as Markdown files.
+"""KaramWS (Karam Web Scraper): saves web articles as Markdown files, from the links it is given.
 
 Everything runs on your own computer. The scraping engine is in ``karamws.core``, the graphical interface in
 ``karamws.gui`` and the command line in ``karamws.cli``.

@@ -69,7 +69,7 @@ jobs:
           PAGE
           (cd /tmp/site && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &)
           sleep 2
-          env -u PLAYWRIGHT_BROWSERS_PATH karamws http://127.0.0.1:8765/2026/js-post/ --kind article \
+          env -u PLAYWRIGHT_BROWSERS_PATH karamws http://127.0.0.1:8765/2026/js-post/ \
               --delay 0 -o /tmp/out
           grep -rq 'only after JavaScript has run' /tmp/out
       - name: Remove it again (the install folder goes away entirely)
@@ -304,8 +304,8 @@ jobs:
 
   # Manual only. The install script on a machine with nothing of its own: no installer carries anything, so it
   # downloads the GTK runtime, takes the runner's Python and fetches Chromium itself. Then checks, with the real
-  # libraries, what a user gets: the Start menu entry, a real scrape of a small site (Arabic titles, a section with two
-  # pages, a page made by JavaScript read with the Chromium the script downloaded), the same with Arabic letters in
+  # libraries, what a user gets: the Start menu entry, a real scrape of a small site (Arabic titles, several links given
+  # in one run, a page made by JavaScript read with the Chromium the script downloaded), the same with Arabic letters in
   # every path (a Windows user name, TEMP, the settings, the browser folder and the output folder), the whole test
   # suite, and the application itself launched with each renderer, with screenshots.
   windows-full-install:
@@ -370,7 +370,7 @@ jobs:
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'browser_smoke.py') -Encoding utf8
           .venv\Scripts\python.exe (Join-Path $env:RUNNER_TEMP 'browser_smoke.py')
           if ($LASTEXITCODE -ne 0) { throw 'The program could not render a JavaScript page with its Chromium.' }
-      - name: A real scrape on Windows (a small site with Arabic titles, a section and a JavaScript page)
+      - name: A real scrape on Windows (a small site with Arabic titles, several links in one run and a JavaScript page)
         shell: pwsh
         run: |
           $python = (Resolve-Path .venv\Scripts\python.exe).Path
@@ -398,15 +398,8 @@ jobs:
                       f"<article><h1>{title}</h1><p>{TEXT}</p><p>{TEXT}</p></article><footer>footer</footer></body></html>")
 
 
-          def listing(names):
-              cards = "".join(f"<article><h2><a href='/2026/{n}/'>{ARTICLE} {n}</a></h2></article>" for n in names)
-              return f"<html><head><title>news</title></head><body>{cards}</body></html>"
-
-
           for name in ("one", "two", "three"):
               page(f"2026/{name}", article(f"{ARTICLE} {name}"))
-          page("category/news", listing(["one", "two"]))
-          page("category/news/page/2", listing(["three"]))
           shell = json.dumps(f"<article><h1>{ARTICLE} js</h1><p>{TEXT}</p><p>{TEXT}</p></article>")
           page("js/post", f"<html><head><title>{ARTICLE} js</title></head><body><div id='app'></div>"
                           f"<script>document.getElementById('app').innerHTML = {shell};</script></body></html>")
@@ -418,13 +411,12 @@ jobs:
           Start-Sleep -Seconds 3
           try {
               $runs = @(
-                  @('http://127.0.0.1:8765/2026/one/', '--kind', 'article'),
-                  @('http://127.0.0.1:8765/category/news/'),
-                  @('http://127.0.0.1:8765/js/post/', '--kind', 'article')
+                  @('http://127.0.0.1:8765/2026/one/'),
+                  @('http://127.0.0.1:8765/2026/two/', 'http://127.0.0.1:8765/2026/three/', 'http://127.0.0.1:8765/js/post/')
               )
               foreach ($run in $runs) {
                   & $python -m karamws @run --delay 0 -o $out
-                  if ($LASTEXITCODE -ne 0) { throw "karamws failed for $($run[0]) (exit code $LASTEXITCODE)" }
+                  if ($LASTEXITCODE -ne 0) { throw "karamws failed for $($run -join ' ') (exit code $LASTEXITCODE)" }
               }
               $files = @(Get-ChildItem (Join-Path $out '127.0.0.1') -Filter *.md)
               "$($files.Count) articles saved:"
@@ -482,14 +474,14 @@ jobs:
           AppConfig(output_dir=str(output)).save()
           expect(AppConfig.load().output_dir == str(output), "the settings are saved and read back")
           store = HistoryStore()
-          store.add(new_entry("http://127.0.0.1:8765/", "auto", str(output), 1, 0, 0, "done"), keep=10)
+          store.add(new_entry(("http://127.0.0.1:8765/2026/one/",), str(output), 1, 0, 0, "done"), keep=10)
           expect(len(store.entries()) == 1 and store.entries()[0].output_dir == str(output), "the history is saved and read back")
 
           # Articles with Arabic titles are saved into an Arabic folder, one of them through Chromium from an Arabic folder.
           config = ScraperConfig(request_delay_seconds=0, respect_robots=False)
           with build_scraper(output, config) as scraper:
-              events = list(scraper.scrape("http://127.0.0.1:8765/category/news/"))
-              events += list(scraper.scrape("http://127.0.0.1:8765/js/post/"))
+              events = list(scraper.scrape([f"http://127.0.0.1:8765/2026/{name}/" for name in ("one", "two", "three")]))
+              events += list(scraper.scrape(["http://127.0.0.1:8765/js/post/"]))
           for event in events:
               print(event.status.value, event.url, event.detail)
           expect(not [e for e in events if e.status is ScrapeStatus.FAILED], "no article failed")

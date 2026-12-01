@@ -7,12 +7,6 @@ from dataclasses import dataclass
 from enum import Enum
 
 
-class UrlKind(Enum):
-    ARTICLE = "article"
-    SECTION = "section"
-    SITE = "site"
-
-
 class ScrapeStatus(Enum):
     SAVED = "saved"
     SKIPPED = "skipped"

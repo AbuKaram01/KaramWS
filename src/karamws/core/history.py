@@ -23,8 +23,7 @@ OUTCOMES = ("done", "stopped", "error")
 class HistoryEntry:
     id: str
     started_at: str  # ISO 8601, UTC
-    url: str
-    kind: str  # "auto", "article", "section" or "site"
+    urls: tuple[str, ...]  # the article links of the job, in the order they were added
     output_dir: str
     saved: int
     skipped: int
@@ -33,13 +32,13 @@ class HistoryEntry:
 
 
 def new_entry(
-    url: str, kind: str, output_dir: str, saved: int, skipped: int, failed: int, outcome: str,
+    urls: tuple[str, ...], output_dir: str, saved: int, skipped: int, failed: int, outcome: str,
 ) -> HistoryEntry:
     """An entry for a job that ended just now."""
     return HistoryEntry(
         id=uuid.uuid4().hex[:12],
         started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        url=url, kind=kind, output_dir=output_dir, saved=saved, skipped=skipped, failed=failed, outcome=outcome,
+        urls=tuple(urls), output_dir=output_dir, saved=saved, skipped=skipped, failed=failed, outcome=outcome,
     )
 
 
@@ -87,12 +86,26 @@ class HistoryStore:
 
 
 def _entry_from(data) -> HistoryEntry | None:
-    """An entry from its saved form, or None when it is not one (a hand-edited file)."""
+    """An entry from its saved form, or None when it is not one (a hand-edited file).
+
+    An entry saved before KaramWS took only article links has one ``url`` and a ``kind`` that no longer exists: it
+    is read as a job of that one link.
+    """
+    if not isinstance(data, dict):
+        return None
+    data = dict(data)
+    if "url" in data:
+        data["urls"] = [data.pop("url")]
+        data.pop("kind", None)
+    urls = data.get("urls")
+    if not isinstance(urls, list) or not urls or not all(isinstance(url, str) for url in urls):
+        return None
+    data["urls"] = tuple(urls)
     try:
         entry = HistoryEntry(**data)
     except (TypeError, ValueError):
         return None
-    texts = (entry.id, entry.started_at, entry.url, entry.kind, entry.output_dir, entry.outcome)
+    texts = (entry.id, entry.started_at, entry.output_dir, entry.outcome)
     counts = (entry.saved, entry.skipped, entry.failed)
     valid = all(isinstance(text, str) for text in texts) and all(
         isinstance(count, int) and not isinstance(count, bool) for count in counts

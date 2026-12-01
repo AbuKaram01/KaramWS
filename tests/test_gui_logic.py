@@ -18,23 +18,6 @@ from karamws.gui.presentation import (  # noqa: E402
     finish_notification,
     summarize,
 )
-from karamws.gui.request import normalize_url  # noqa: E402
-
-
-@pytest.mark.parametrize(
-    ("typed", "expected"),
-    [
-        ("example.com/post", "https://example.com/post"),
-        ("  http://example.com/a  ", "http://example.com/a"),
-        ("https://example.com", "https://example.com"),
-        ("", None),
-        ("not a url", None),
-        ("ftp://example.com/file", None),
-        ("http://", None),
-    ],
-)
-def test_normalize_url(typed, expected):
-    assert normalize_url(typed) == expected
 
 
 def test_saved_row_shows_the_file_name():
@@ -92,7 +75,7 @@ def test_the_window_is_titled_with_the_name_of_the_program():
 def history_entry(outcome="done", saved=4, skipped=1, failed=2):
     from karamws.core.history import new_entry
 
-    return new_entry("https://site.com/news/", "section", "/home/me/Articles", saved, skipped, failed, outcome)
+    return new_entry(("https://site.com/news/",), "/home/me/Articles", saved, skipped, failed, outcome)
 
 
 def test_a_history_row_shows_the_link_the_counts_and_how_it_ended():
@@ -104,6 +87,16 @@ def test_a_history_row_shows_the_link_the_counts_and_how_it_ended():
     assert describe_history_entry(history_entry("stopped")).subtitle.endswith("· Stopped")
     assert describe_history_entry(history_entry("error")).subtitle.endswith("· Stopped by an error")
     assert len({describe_history_entry(history_entry(o)).icon_name for o in ("done", "stopped", "error")}) == 3
+
+
+def test_a_history_row_of_several_links_shows_the_first_and_how_many_there_were():
+    from karamws.core.history import new_entry
+    from karamws.gui.presentation import describe_history_entry
+
+    job = new_entry(("https://a.com/1", "https://b.com/2", "https://c.com/3"), "/x", 3, 0, 0, "done")
+    row = describe_history_entry(job)
+    assert row.title == "https://a.com/1" and row.subtitle.startswith("3 links · ")
+    assert "links" not in describe_history_entry(history_entry()).subtitle  # one link: nothing to count
 
 
 def test_the_outcome_of_a_job_is_what_the_history_records():

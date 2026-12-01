@@ -30,9 +30,9 @@ _FALLBACK_ICON = "web-browser-symbolic"
 
 # The rows of the welcome page: icon name, title and description.
 _FEATURES = (
-    ("web-browser-symbolic", "Articles, sections and websites",
-     "Paste a link to one article, a category page or a whole website. KaramWS finds the articles and saves each one "
-     "as a Markdown file."),
+    ("web-browser-symbolic", "One link, one article",
+     "Paste the link of an article and press Add, then add as many more as you like. When you press Start, KaramWS "
+     "saves each article as a Markdown file."),
     ("emblem-documents-symbolic", "Pages that need JavaScript",
      "Some sites only show their text after JavaScript runs. KaramWS opens those in a real browser (Chromium) when "
      "it has to."),
@@ -125,7 +125,7 @@ class WelcomeDialog(Adw.Dialog):
             features.add(row)
         page = Adw.StatusPage(
             icon_name=icon, title="Welcome to KaramWS",
-            description="Save the articles of any website as files on your own computer.",
+            description="Save web articles as files on your own computer.",
             child=features,
         )
         return _scrolled(page)
@@ -176,10 +176,12 @@ class WelcomeDialog(Adw.Dialog):
 
     def _update_finish_page(self) -> None:
         if chromium_ready():
-            description = "Paste a link and press Start. Pages that need JavaScript are ready too."
+            description = "Add the links of the articles and press Start. Pages that need JavaScript are ready too."
         else:
-            description = ("Paste a link and press Start. Pages that need JavaScript will need the browser: "
-                           "download it any time in Preferences, under Browser.")
+            description = (
+                "Add the links of the articles and press Start. Pages that need JavaScript will need the browser: "
+                "download it any time in Preferences, under Browser."
+            )
         self._finish.set_description(description)
 
     def _on_event(self, event: BrowserEvent) -> None:

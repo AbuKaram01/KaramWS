@@ -29,7 +29,7 @@ OUT_DIR="$PROJECT_ROOT/packaging/dist"
 VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$PROJECT_ROOT/src/karamws/__init__.py")"
 APP_ID="$(sed -n 's/^APP_ID = "\(.*\)"/\1/p' "$PROJECT_ROOT/src/karamws/__init__.py")"
 MAINTAINER="AbuKaram01 <abukaram01@proton.me>"
-SUMMARY="Karam Web Scraper - save the articles of a page, a section or a whole website as Markdown"
+SUMMARY="Karam Web Scraper - save web articles as Markdown files, from their links"
 
 [ -n "$VERSION" ] || { echo "Could not read the version from src/karamws/__init__.py." >&2; exit 1; }
 [ -n "$APP_ID" ] || { echo "Could not read APP_ID from src/karamws/__init__.py." >&2; exit 1; }
@@ -120,9 +120,9 @@ Depends: python3 (>= 3.10), python3-venv, python3-pip, python3-gi, python3-gi-ca
 Maintainer: $MAINTAINER
 Homepage: https://github.com/AbuKaram01/KaramWS
 Description: $SUMMARY
- Give it a link to an article, a section or a whole website and it saves the
- articles as Markdown files. Downloads its Python libraries and a Chromium
- browser (for pages that need JavaScript) on first install; it needs internet
+ Give it the link of an article, or of several, and it saves each article
+ as a Markdown file. Downloads its Python libraries and a Chromium browser
+ (for pages that need JavaScript) on first install; it needs internet
  access then, and not afterwards to run it.
 CONTROL
 
@@ -165,9 +165,9 @@ Requires: python3 >= 3.10, python3-pip, python3-gobject, gtk4, libadwaita >= 1.5
 Requires: nss, nspr, alsa-lib, atk, at-spi2-atk, at-spi2-core, cups-libs, libdrm, mesa-libgbm, libXcomposite, libXdamage, libXfixes, libXrandr, libxkbcommon, pango, cairo
 
 %description
-Give it a link to an article, a section or a whole website and it saves the
-articles as Markdown files. Downloads its Python libraries and a Chromium
-browser (for pages that need JavaScript) on first install; it needs internet
+Give it the link of an article, or of several, and it saves each article
+as a Markdown file. Downloads its Python libraries and a Chromium browser
+(for pages that need JavaScript) on first install; it needs internet
 access then, and not afterwards to run it.
 
 %install

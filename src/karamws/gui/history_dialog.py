@@ -78,10 +78,10 @@ class HistoryDialog(Adw.Dialog):
         shown = describe_history_entry(entry)
         row = Adw.ActionRow(
             title=shown.title, subtitle=shown.subtitle, use_markup=False, title_lines=1, subtitle_lines=1,
-            tooltip_text=f"{entry.url}\n{entry.output_dir}",
+            tooltip_text="\n".join([*entry.urls, entry.output_dir]),
         )
         row.add_prefix(Gtk.Image.new_from_icon_name(shown.icon_name))
-        row.add_suffix(_icon_button("view-refresh-symbolic", "Use this link again", lambda: self._use(entry)))
+        row.add_suffix(_icon_button("view-refresh-symbolic", "Use these links again", lambda: self._use(entry)))
         open_folder = lambda: self._on_open_folder(entry.output_dir)  # noqa: E731
         row.add_suffix(_icon_button("folder-open-symbolic", "Open the folder", open_folder))
         row.add_suffix(_icon_button("user-trash-symbolic", "Remove from the history", lambda: self._forget(entry)))

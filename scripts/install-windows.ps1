@@ -292,7 +292,10 @@ if ($offline) {
     if ($installed) { Ok 'Python libraries installed from the wheelhouse (no internet needed).' }
     else { Warn 'The libraries could not be installed from the wheelhouse; downloading them instead.' }
 }
-if (-not $installed) { Pip @('install', '--quiet', '-e', $ProjectRoot) }
+# A library's newest release is sometimes on PyPI before its wheels for the newest Python: lxml 6.2.1 came out
+# without any for Python 3.14 on Windows, so pip tried to build it from source, which needs a compiler and the C
+# libraries that a user does not have. --prefer-binary takes the newest release that has a wheel instead.
+if (-not $installed) { Pip @('install', '--quiet', '--prefer-binary', '-e', $ProjectRoot) }
 Ok 'Python dependencies installed.'
 
 # --- 5. The browser for JavaScript pages (Chromium) ------------------------------------------------------------
@@ -351,8 +354,7 @@ if (-not $NoShortcut) {
     $shortcut.TargetPath       = $venvPythonW
     $shortcut.Arguments        = '-m karamws.gui'
     $shortcut.WorkingDirectory = $ProjectRoot
-    $shortcut.Description      = ('Save the articles of a page, a section or a whole website as Markdown ' +
-                                  'files')
+    $shortcut.Description      = ('Save web articles as Markdown files, from their links')
     $icon = Join-Path $ProjectRoot 'data\windows\karamws.ico'
     if (Test-Path $icon) { $shortcut.IconLocation = "$icon,0" }
     $shortcut.Save()
@@ -367,5 +369,5 @@ Write-Host "    $venvPythonW -m karamws.gui"
 Write-Host '  If it does not open, run it with python.exe instead of pythonw.exe to see the error:'
 Write-Host "    $venvPython -m karamws.gui"
 Write-Host ''
-Write-Host 'First launch: a short welcome guide opens. Then paste a link to an article, a section or a website and'
+Write-Host 'First launch: a short welcome guide opens. Then add the links of the articles one by one (Add) and'
 Write-Host 'press Start. The articles are saved as Markdown files in Documents\Articles (the folder can be changed).'

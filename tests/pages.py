@@ -15,15 +15,6 @@ def article_page(title: str = "مراجعة هاتف تجريبي", head: str = 
     <footer>all rights reserved</footer></body></html>"""
 
 
-def listing_page(paths: list[str]) -> str:
-    cards = "".join(
-        f'<article><h2><a href="{path}">post {path}</a></h2>'
-        f'<a href="/category/news/">News</a><a href="{path}#comments">3 comments</a></article>'
-        for path in paths
-    )
-    return f"<html><body>{cards}</body></html>"
-
-
 class FakeFetcher:
     """Serves pages from a dict; anything else is a 404."""
 

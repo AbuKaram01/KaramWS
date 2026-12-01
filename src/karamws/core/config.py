@@ -18,7 +18,5 @@ class ScraperConfig:
     max_retries: int = 2
     retry_delay_seconds: float = 2.0
     min_text_length: int = 200
-    max_listing_pages: int = 200
-    max_articles: int | None = None
     respect_robots: bool = True
     use_browser_fallback: bool = True

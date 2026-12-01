@@ -14,7 +14,7 @@ from .presentation import EventRow, describe_event, summarize
 
 _MAX_VISIBLE_ROWS = 500
 _LIST_MIN_HEIGHT = 240
-_SEARCHING_MESSAGE = "Looking for articles…"
+_SEARCHING_MESSAGE = "Saving the articles…"
 _STOPPING_MESSAGE = "Stopping after the current article…"
 
 
