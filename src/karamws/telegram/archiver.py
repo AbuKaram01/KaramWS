@@ -1,0 +1,366 @@
+# SPDX-FileCopyrightText: 2026 AbuKaram01
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Archives a Telegram channel: its messages into a text file and its attachments into a folder.
+
+The archiver does not connect to Telegram or print anything: it is given a connected client and a function to tell
+what happens to, so a window, a test or a command line can all drive it the same way.
+
+What it promises when a run is stopped, fails or the computer dies half way:
+
+* nothing is written twice and no file is lost when the archive is continued: progress is only remembered up to the
+  oldest message whose download has not finished, and only after the text written so far has reached the disk;
+* a file is only ever in the folder under its final name when it was downloaded completely (it is downloaded to a
+  ``.part`` file and renamed);
+* two different attachments with the same name are both kept, and the same attachment is never downloaded again.
+"""
+
+import asyncio
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+from telethon import errors
+from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
+
+from .channel import ChannelError, parse_channel
+from .formatting import format_message, human_size, message_link
+from .models import ArchiveEvent, ArchiveResult, ArchiveSettings, ArchiveStats, EventKind, Outcome
+from .naming import attachment_name, with_message_id
+from .problems import TelegramProblem, describe_error
+from .state import ChannelState, Frontier, PartState, StateStore
+
+MAX_CONCURRENT_DOWNLOADS = 5
+INTER_MESSAGE_DELAY = 0.05  # seconds; keeps a long channel from being asked for too fast
+TEXT_FLUSH_EVERY = 50  # texts written between two flushes to the disk
+SAVE_EVERY = 200  # messages between two saves of the progress
+PROGRESS_EVERY = 10  # messages between two reports of the counts
+FLOOD_RETRIES = 3  # how many times a download waits out Telegram's "slow down" before it gives up
+
+Emit = Callable[[ArchiveEvent], None]
+
+
+class Archiver:
+    def __init__(
+        self,
+        client,
+        settings: ArchiveSettings,
+        store: StateStore,
+        emit: Emit,
+        stop: asyncio.Event | None = None,
+        *,
+        max_downloads: int = MAX_CONCURRENT_DOWNLOADS,
+        message_delay: float = INTER_MESSAGE_DELAY,
+    ):
+        """`client` must be connected and signed in. Setting `stop` ends the run cleanly (see :meth:`run`)."""
+        self._client = client
+        self._settings = settings
+        self._store = store
+        self._emit = emit
+        self._stop = stop if stop is not None else asyncio.Event()
+        self._slots = asyncio.Semaphore(max_downloads)
+        self._message_delay = message_delay
+
+        self._messages = self._texts = self._files = self._skipped = self._failed = 0
+        self._entity = None
+        self._key = ""
+        self._state = ChannelState()
+        self._frontier = Frontier(0)
+        self._text = None  # the open text file
+        self._text_mark = 0  # messages up to this number are already in the text file
+        self._files_mark = 0  # messages up to this number have had their files dealt with
+        self._last_id = 0  # the last message handed out in this run
+        self._tasks: set[asyncio.Task] = set()
+        self._reserved: set[str] = set()  # lower-case names of the files claimed in the folder during this run
+
+    @property
+    def stats(self) -> ArchiveStats:
+        return ArchiveStats(self._messages, self._texts, self._files, self._skipped, self._failed)
+
+    async def run(self) -> ArchiveResult:
+        """Archive the channel. Stopping (the ``stop`` event) lets the downloads under way be cancelled and the
+        progress be saved: the result says STOPPED and what was saved stays saved. Never raises for a problem the
+        user can act on: the result says FAILED, with the explanation."""
+        try:
+            stopped = await self._archive()
+            return ArchiveResult(Outcome.STOPPED if stopped else Outcome.DONE, self.stats)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            return ArchiveResult(Outcome.FAILED, self.stats, describe_error(error))
+
+    # --- One run ---
+
+    async def _archive(self) -> bool:
+        """Returns True when the run was stopped before the end of the channel."""
+        settings = self._settings
+        problem = settings.problem()
+        if problem:
+            raise TelegramProblem(problem)
+        try:
+            reference = parse_channel(settings.channel)
+        except ChannelError as error:
+            raise TelegramProblem(str(error)) from error
+
+        self._entity = await self._resolve(reference)
+        self._key = str(self._entity.id)
+        self._state = self._store.load(self._key)
+        start = self._begin_parts()
+        self._open_outputs()
+
+        watcher = asyncio.create_task(self._cancel_downloads_when_stopped())
+        completed = False
+        try:
+            await self._walk(start)
+            if not self._stop.is_set():
+                await asyncio.gather(*self._tasks, return_exceptions=True)  # let the last downloads finish
+            completed = True
+        finally:
+            watcher.cancel()
+            if not completed or self._stop.is_set():
+                for task in list(self._tasks):
+                    task.cancel()
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._close_text()
+            self._checkpoint()
+        self._progress()
+        return self._stop.is_set()
+
+    async def _resolve(self, reference):
+        try:
+            return await self._client.get_entity(reference)
+        except (ValueError, errors.UsernameInvalidError, errors.UsernameNotOccupiedError) as error:
+            raise TelegramProblem(f"Telegram has no channel called “{self._settings.channel.strip()}”.") from error
+
+    def _begin_parts(self) -> int:
+        """Decide, for the text and the files, whether this run continues the last one or starts over; return the
+        message number to start after."""
+        settings, state = self._settings, self._state
+        starts = []
+        if settings.mode.saves_text:
+            target = str(settings.text_path)
+            if not settings.resume or state.text.target != target or not settings.text_path.is_file():
+                state.text = PartState(target, 0)
+            self._text_mark = state.text.done
+            starts.append(state.text.done)
+        if settings.mode.saves_files:
+            target = str(settings.files_dir)
+            if not settings.resume or state.files.target != target or not settings.files_dir.is_dir():
+                state.files = PartState(target, 0)
+                state.downloaded.clear()
+            self._files_mark = state.files.done
+            starts.append(state.files.done)
+            self._frontier = Frontier(state.files.done)
+        start = min(starts)
+        self._last_id = start
+        return start
+
+    def _open_outputs(self) -> None:
+        settings = self._settings
+        try:
+            if settings.mode.saves_files:
+                settings.files_dir.mkdir(parents=True, exist_ok=True)
+            if settings.mode.saves_text:
+                settings.text_path.parent.mkdir(parents=True, exist_ok=True)
+                self._text = open(settings.text_path, "a" if settings.resume else "w", encoding="utf-8")
+        except OSError as error:
+            raise TelegramProblem(f"Cannot write there: {error.strerror or error}") from error
+
+    async def _walk(self, start: int) -> None:
+        """Go through the messages after ``start``, oldest first, until the end of the channel or a stop."""
+        position = start
+        while not self._stop.is_set():
+            try:
+                async for message in self._client.iter_messages(self._entity, reverse=True, min_id=position):
+                    if self._stop.is_set():
+                        break
+                    await self._handle(message)
+                    position = self._last_id = message.id
+                    await self._after_message()
+                return
+            except errors.FloodWaitError as wait:
+                self._notice(f"Telegram asked to wait {wait.seconds} seconds. The archive goes on afterwards.")
+                if not await self._pause(wait.seconds):
+                    return  # the user stopped it while it waited
+
+    async def _handle(self, message) -> None:
+        self._messages += 1
+        settings = self._settings
+        if self._text is not None and message.text and message.id > self._text_mark:
+            self._text.write(format_message(message, message_link(self._entity, message.id)))
+            self._texts += 1
+            if self._texts % TEXT_FLUSH_EVERY == 0:
+                self._text.flush()
+
+        is_file = isinstance(message.media, (MessageMediaPhoto, MessageMediaDocument))
+        if settings.mode.saves_files and is_file and message.id > self._files_mark:
+            await self._slots.acquire()  # at most a few downloads at once: the walk waits when they are all busy
+            if self._stop.is_set():
+                self._slots.release()
+                return
+            self._frontier.begin(message.id)
+            task = asyncio.create_task(self._download(message))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        else:
+            self._frontier.seen(message.id)
+
+    async def _after_message(self) -> None:
+        if self._messages % PROGRESS_EVERY == 0:
+            self._progress()
+        if self._messages % SAVE_EVERY == 0:
+            self._checkpoint()
+        if self._message_delay:
+            await asyncio.sleep(self._message_delay)
+
+    async def _cancel_downloads_when_stopped(self) -> None:
+        await self._stop.wait()
+        for task in list(self._tasks):
+            task.cancel()
+
+    # --- Files ---
+
+    async def _download(self, message) -> None:
+        try:
+            finished = await self._download_file(message)
+        except asyncio.CancelledError:
+            raise  # not finished: the progress stays before this message, so the next run does it
+        except Exception as error:  # a surprise with this one file must not vanish with its task
+            self._failed += 1
+            self._event(EventKind.FAILED, f"Message {message.id}", describe_error(error))
+            finished = False
+        finally:
+            self._slots.release()
+        if finished:
+            self._frontier.finish(message.id)
+        # A download that failed also stays unfinished: the next run tries it again.
+
+    async def _download_file(self, message) -> bool:
+        """Download the message's file. False only when that failed; filtered-out and already-there files are done."""
+        settings = self._settings
+        media = message.media
+        if isinstance(media, MessageMediaPhoto):
+            name, size, is_document = f"photo_{message.id}.jpg", None, False
+        else:
+            name = attachment_name(media.document, message.id)
+            size, is_document = getattr(media.document, "size", None), True
+        lower = name.lower()
+        if settings.extensions and not any(lower.endswith(f".{extension}") for extension in settings.extensions):
+            return True
+        if is_document and settings.name_contains and settings.name_contains not in lower:
+            return True
+
+        path = self._claim(message.id, name, size)
+        if path is None:
+            self._skipped += 1
+            return True
+
+        part = path.with_name(path.name + ".part")
+        try:
+            await self._fetch(message, media, part)
+            os.replace(part, path)
+        except asyncio.CancelledError:
+            part.unlink(missing_ok=True)
+            raise
+        except Exception as error:
+            part.unlink(missing_ok=True)
+            self._failed += 1
+            self._event(EventKind.FAILED, name, describe_error(error))
+            return False
+        self._state.downloaded[str(message.id)] = path.name
+        self._files += 1
+        self._event(EventKind.SAVED, path.name, human_size(path.stat().st_size))
+        return True
+
+    async def _fetch(self, message, media, part: Path) -> None:
+        """Download to ``part``, waiting out Telegram's requests to slow down and renewing an expired reference."""
+        waits = 0
+        renewed = False
+        while True:
+            try:
+                await self._client.download_media(media, file=str(part))
+                return
+            except errors.FloodWaitError as wait:
+                waits += 1
+                if waits > FLOOD_RETRIES:
+                    raise
+                self._notice(f"Telegram asked to wait {wait.seconds} seconds before the next download.")
+                if not await self._pause(wait.seconds):
+                    raise asyncio.CancelledError from wait
+            except errors.FileReferenceExpiredError:
+                if renewed:
+                    raise
+                renewed = True
+                fresh = await self._client.get_messages(self._entity, ids=message.id)
+                media = getattr(fresh, "media", None)
+                if media is None:
+                    raise
+
+    def _claim(self, message_id: int, name: str, size: int | None) -> Path | None:
+        """Choose where the file goes, or None when it is already there.
+
+        The same name from a different message is told apart by adding the message's number. A file already in the
+        folder under the name counts as the same file when it has the size Telegram says; a photo's name already
+        contains the message's number, so a photo that exists is the same photo.
+        """
+        folder = self._settings.files_dir
+        recorded = self._state.downloaded.get(str(message_id))
+        if recorded and (folder / recorded).is_file():
+            self._reserved.add(recorded.lower())
+            return None
+
+        candidates = (name, with_message_id(name, message_id))
+        for position, candidate in enumerate(candidates):
+            key = candidate.lower()
+            path = folder / candidate
+            if key in self._reserved:
+                continue  # another file of this run has the name
+            if path.exists():
+                if path.is_file() and (size is None or path.stat().st_size == size):
+                    self._reserved.add(key)
+                    self._state.downloaded[str(message_id)] = candidate
+                    return None  # the very same file is already there
+                if position == 0:
+                    continue  # a different file has the name: try the one with the message's number
+            self._reserved.add(key)
+            return path
+        return folder / candidates[-1]  # both names are taken by files of this run: the number's name wins
+
+    # --- Waiting, reporting and remembering ---
+
+    async def _pause(self, seconds: float) -> bool:
+        """Wait; False when the user stopped the run meanwhile."""
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            return True
+        return False
+
+    def _event(self, kind: EventKind, title: str = "", detail: str = "") -> None:
+        self._emit(ArchiveEvent(kind, title, detail, self.stats))
+
+    def _notice(self, text: str) -> None:
+        self._event(EventKind.NOTICE, text)
+
+    def _progress(self) -> None:
+        self._event(EventKind.PROGRESS)
+
+    def _close_text(self) -> None:
+        if self._text is not None:
+            self._text.flush()
+            self._text.close()
+            self._text = None
+
+    def _checkpoint(self) -> None:
+        """Remember how far the archive has got. The text is flushed first, so the progress never gets ahead of it."""
+        if self._text is not None:
+            self._text.flush()
+        settings, state = self._settings, self._state
+        if settings.mode.saves_text:
+            state.text.done = max(state.text.done, self._last_id)
+        if settings.mode.saves_files:
+            state.files.done = max(state.files.done, self._frontier.value)
+        try:
+            self._store.save(self._key, state)
+        except OSError:
+            pass  # the archive itself is fine; only continuing it later would start earlier than it could

@@ -16,6 +16,8 @@ dependencies = [
     "httpx>=0.27",
     # Renders the pages that only show their content after JavaScript runs. The installers also carry Chromium.
     "playwright>=1.40",
+    # Saves the messages and files of Telegram channels (the Telegram tab).
+    "telethon>=1.40",
     # PyGObject is best installed as a system package on Linux (see README)
     # rather than through pip: it binds to your system's GTK/GObject-
     # Introspection libraries, which pip alone cannot provide.

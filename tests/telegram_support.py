@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: 2026 AbuKaram01
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Stand-ins for Telegram: a fake client and real Telethon objects, so nothing needs a network or an account."""
+
+import asyncio
+import datetime
+from dataclasses import dataclass
+from pathlib import Path
+
+from telethon import errors
+from telethon.tl.types import (
+    Channel,
+    ChatPhotoEmpty,
+    Document,
+    DocumentAttributeFilename,
+    MessageMediaDocument,
+    MessageMediaPhoto,
+    MessageReactions,
+    Photo,
+    PhotoSizeEmpty,
+    ReactionCount,
+    ReactionEmoji,
+)
+
+DATE = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+PHOTO_SIZE = 7
+
+
+def channel(username: str | None = "news_channel", channel_id: int = 1234567890) -> Channel:
+    return Channel(id=channel_id, title="News", photo=ChatPhotoEmpty(), date=DATE, username=username)
+
+
+def photo_media() -> MessageMediaPhoto:
+    photo = Photo(id=1, access_hash=2, file_reference=b"", date=DATE, sizes=[PhotoSizeEmpty("s")], dc_id=1)
+    return MessageMediaPhoto(photo=photo)
+
+
+def document_media(name: str | None, size: int = 10, mime: str = "application/pdf") -> MessageMediaDocument:
+    attributes = [DocumentAttributeFilename(name)] if name else []
+    document = Document(
+        id=1, access_hash=2, file_reference=b"", date=DATE, mime_type=mime, size=size, dc_id=1, attributes=attributes,
+    )
+    return MessageMediaDocument(document=document)
+
+
+def reactions(**counts: int) -> MessageReactions:
+    return MessageReactions(
+        results=[ReactionCount(reaction=ReactionEmoji(emoticon=emoji), count=count) for emoji, count in counts.items()]
+    )
+
+
+@dataclass
+class FakeMessage:
+    id: int
+    text: str = ""
+    media: object = None
+    views: int | None = None
+    reactions: object = None
+    date: datetime.datetime = DATE
+
+
+class FakeClient:
+    """Serves a channel's messages and 'downloads' files by writing as many bytes as the media says it has."""
+
+    def __init__(self, messages, entity=None):
+        self.messages = sorted(messages, key=lambda message: message.id)
+        self.entity = entity or channel()
+        self.downloaded: list[Path] = []
+        self.download_errors: dict[int, list[Exception]] = {}  # message id -> exceptions to raise, one per attempt
+        self.flood_waits: dict[int, int] = {}  # message id -> the walk is told to wait once it reaches it
+        self.not_found = False
+        self.download_delay = 0.0
+        self.on_download = None  # called as on_download(message_id) when a download starts
+        self.running = 0
+        self.most_running = 0
+        self._media_owner: dict[int, int] = {}
+
+    async def get_entity(self, reference):
+        if self.not_found or reference not in (self.entity.username, self.entity.id, -1000000000000 - self.entity.id):
+            raise ValueError("Cannot find any entity corresponding to the input")
+        return self.entity
+
+    async def iter_messages(self, entity, reverse=True, min_id=0):
+        assert reverse, "the archiver reads from the oldest message"
+        for message in self.messages:
+            if message.id <= min_id:
+                continue
+            if message.id in self.flood_waits:
+                raise errors.FloodWaitError(request=None, capture=self.flood_waits.pop(message.id))
+            yield message
+
+    async def get_messages(self, entity, ids):
+        return next(message for message in self.messages if message.id == ids)
+
+    async def download_media(self, media, file):
+        owner = next((message.id for message in self.messages if message.media is media), None)
+        if self.on_download:
+            self.on_download(owner)
+        self.running += 1
+        self.most_running = max(self.most_running, self.running)
+        try:
+            await asyncio.sleep(self.download_delay)
+            pending = self.download_errors.get(owner)
+            if pending:
+                raise pending.pop(0)
+            size = media.document.size if isinstance(media, MessageMediaDocument) else PHOTO_SIZE
+            Path(file).write_bytes(b"x" * size)
+            self.downloaded.append(Path(file))
+            return file
+        finally:
+            self.running -= 1
