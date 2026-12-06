@@ -354,7 +354,7 @@ if (-not $NoShortcut) {
     $shortcut.TargetPath       = $venvPythonW
     $shortcut.Arguments        = '-m karamws.gui'
     $shortcut.WorkingDirectory = $ProjectRoot
-    $shortcut.Description      = ('Save web articles as Markdown files, from their links')
+    $shortcut.Description      = ('Save web articles and Telegram channels on your own computer')
     $icon = Join-Path $ProjectRoot 'data\windows\karamws.ico'
     if (Test-Path $icon) { $shortcut.IconLocation = "$icon,0" }
     $shortcut.Save()
@@ -369,5 +369,5 @@ Write-Host "    $venvPythonW -m karamws.gui"
 Write-Host '  If it does not open, run it with python.exe instead of pythonw.exe to see the error:'
 Write-Host "    $venvPython -m karamws.gui"
 Write-Host ''
-Write-Host 'First launch: a short welcome guide opens. Then add the links of the articles one by one (Add) and'
+Write-Host 'First launch: a short welcome guide opens. Then, in the Articles tab, add the links of the articles one by one (Add) and'
 Write-Host 'press Start. The articles are saved as Markdown files in Documents\Articles (the folder can be changed).'

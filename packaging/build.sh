@@ -29,7 +29,7 @@ OUT_DIR="$PROJECT_ROOT/packaging/dist"
 VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$PROJECT_ROOT/src/karamws/__init__.py")"
 APP_ID="$(sed -n 's/^APP_ID = "\(.*\)"/\1/p' "$PROJECT_ROOT/src/karamws/__init__.py")"
 MAINTAINER="AbuKaram01 <abukaram01@proton.me>"
-SUMMARY="Karam Web Scraper - save web articles as Markdown files, from their links"
+SUMMARY="Karam Web Scraper - save web articles and Telegram channels on your own computer"
 
 [ -n "$VERSION" ] || { echo "Could not read the version from src/karamws/__init__.py." >&2; exit 1; }
 [ -n "$APP_ID" ] || { echo "Could not read APP_ID from src/karamws/__init__.py." >&2; exit 1; }
@@ -121,9 +121,10 @@ Maintainer: $MAINTAINER
 Homepage: https://github.com/AbuKaram01/KaramWS
 Description: $SUMMARY
  Give it the link of an article, or of several, and it saves each article
- as a Markdown file. Downloads its Python libraries and a Chromium browser
- (for pages that need JavaScript) on first install; it needs internet
- access then, and not afterwards to run it.
+ as a Markdown file; or sign in to Telegram and it saves a channel's messages
+ and files. Downloads its Python libraries and a Chromium browser (for pages
+ that need JavaScript) on first install; it needs internet access then, and
+ not afterwards to run it.
 CONTROL
 
     {
@@ -166,9 +167,10 @@ Requires: nss, nspr, alsa-lib, atk, at-spi2-atk, at-spi2-core, cups-libs, libdrm
 
 %description
 Give it the link of an article, or of several, and it saves each article
-as a Markdown file. Downloads its Python libraries and a Chromium browser
-(for pages that need JavaScript) on first install; it needs internet
-access then, and not afterwards to run it.
+as a Markdown file; or sign in to Telegram and it saves a channel's messages
+and files. Downloads its Python libraries and a Chromium browser (for pages
+that need JavaScript) on first install; it needs internet access then, and
+not afterwards to run it.
 
 %install
 mkdir -p %{buildroot}

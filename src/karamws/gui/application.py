@@ -107,9 +107,15 @@ class Application(Adw.Application):
 
         if self.preferences_dialog is None:
             dialog = PreferencesDialog(self.browser_downloads, self.history)
-            dialog.connect("closed", lambda _dialog: setattr(self, "preferences_dialog", None))
+            dialog.connect("closed", self._on_preferences_closed)
             self.preferences_dialog = dialog
             dialog.present(self.props.active_window)
+
+    def _on_preferences_closed(self, _dialog) -> None:
+        self.preferences_dialog = None
+        window = self.props.active_window
+        if isinstance(window, MainWindow):
+            window.telegram_settings_changed()  # the API ID and hash may have changed
 
     def _on_history_action(self, *_args) -> None:
         window = self.props.active_window
@@ -124,7 +130,7 @@ class Application(Adw.Application):
             developer_name="AbuKaram01",
             developers=["AbuKaram01"],
             copyright="© 2026 AbuKaram01",
-            comments="Save web articles as Markdown files, from their links.",
+            comments="Save web articles and Telegram channels on your own computer.",
             website=WEBSITE,
             issue_url=f"{WEBSITE}/issues",
             license_type=Gtk.License.AGPL_3_0,

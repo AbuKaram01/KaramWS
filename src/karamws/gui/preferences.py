@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 AbuKaram01
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""The Preferences dialog: the browser, the limits of a run, notifications and the history.
+"""The Preferences dialog: the browser, the pauses of a run, Telegram, notifications and the history.
 
 Every change is saved to the settings file immediately, so the dialog has no "Apply" step.
 """
@@ -10,6 +10,7 @@ from gi.repository import Adw
 
 from ..config import MAX_HISTORY_LIMIT, MIN_HISTORY_LIMIT, AppConfig, update_saved_config
 from ..core.history import HistoryStore
+from ..telegram.credentials import Credentials, clear_credentials, load_credentials, save_credentials
 from .browser_download import BrowserDownloads, BrowserRow
 from .widgets import confirm_clear_history
 
@@ -54,8 +55,47 @@ class PreferencesDialog(Adw.PreferencesDialog):
         # The browser comes first: it is the one setting a run can depend on, and the welcome guide points here.
         page.add(self._browser_group(config, downloads))
         page.add(self._articles_group(config))
+        page.add(self._telegram_group())
         page.add(self._notifications_group(config))
         page.add(self._history_group(config))
+
+    def _telegram_group(self) -> Adw.PreferencesGroup:
+        """The API ID and hash that Telegram gives every user (free, at my.telegram.org): needed to sign in."""
+        group = Adw.PreferencesGroup(
+            title="Telegram",
+            description="Telegram gives every user an API ID and hash for free: sign in at my.telegram.org and open "
+                        "API development tools. They stay on this computer.",
+        )
+        saved = load_credentials()
+        self._api_id = Adw.EntryRow(title="API ID")
+        self._api_hash = Adw.PasswordEntryRow(title="API hash")
+        if saved is not None:
+            self._api_id.set_text(str(saved.api_id))
+            self._api_hash.set_text(saved.api_hash)
+        for row in (self._api_id, self._api_hash):
+            row.set_show_apply_button(True)  # after the text is set, so that setting it does not offer to apply
+            row.connect("apply", lambda _row: self._save_credentials())
+            row.connect("changed", lambda changed: changed.remove_css_class("error"))
+            group.add(row)
+        return group
+
+    def _save_credentials(self) -> None:
+        """Save the API ID and hash once both are there (and forget them when both are emptied)."""
+        api_id, api_hash = self._api_id.get_text().strip(), self._api_hash.get_text().strip()
+        if not api_id and not api_hash:
+            clear_credentials()
+            self.add_toast(Adw.Toast(title="The Telegram API ID and hash were removed."))
+            return
+        if not api_id or not api_hash:
+            return  # the other one is still to be typed
+        try:
+            credentials = Credentials.parse(api_id, api_hash)
+        except ValueError as error:
+            (self._api_id if "API ID" in str(error) else self._api_hash).add_css_class("error")
+            self.add_toast(Adw.Toast(title=str(error)))
+            return
+        save_credentials(credentials)
+        self.add_toast(Adw.Toast(title="Saved. Now sign in from the Telegram tab."))
 
     def _browser_group(self, config: AppConfig, downloads: BrowserDownloads) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(

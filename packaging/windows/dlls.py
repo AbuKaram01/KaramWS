@@ -582,7 +582,7 @@ def github_summary(report: Report) -> str:
 
 # The modules that ``loaded`` imports when no ``--import`` is given: the libraries of the program.
 DEFAULT_IMPORTS = (
-    "trafilatura", "httpx", "lxml.etree", "regex", "greenlet", "playwright.sync_api", "charset_normalizer",
+    "trafilatura", "httpx", "lxml.etree", "regex", "greenlet", "playwright.sync_api", "charset_normalizer", "telethon",
 )
 
 

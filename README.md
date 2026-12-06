@@ -1,7 +1,13 @@
 # KaramWS
 
-**Karam Web Scraper.** Give it the links of articles, one by one, and it saves each article as a Markdown file on your
-own computer. No account, no cloud.
+**Karam Web Scraper.** Saves web articles, and Telegram channels, on your own computer. No cloud, no one else's
+server. It has two tabs:
+
+- **Articles**: give it the links of articles, one by one, and it saves each article as a Markdown file.
+- **Telegram**: sign in to your Telegram account once, name a channel, and it saves the channel's messages into a text
+  file and its photos and files into a folder.
+
+## Articles
 
 One link is one article: KaramWS does not search a site, a section or a category for articles. You decide which
 articles to save by adding their links, and it saves exactly those.
@@ -10,16 +16,11 @@ Pages that only show their content after JavaScript runs are read with a real br
 which the installers carry. It follows `robots.txt`, pauses between requests, skips what it already saved, and can tell
 you with a desktop notification when it is done.
 
-## Use
-
 Open **KaramWS** from your applications menu (or run `karamws-gui`). Paste the link of an article and press **Add**
 (or Enter); add the next one the same way, and so on. The links are listed under the field, each with a button to
 remove it, and you can paste several at once. Choose the folder (default `Documents/Articles`) and press **Start**:
 the articles are saved in the order you added them, and a link that cannot be read does not stop the others.
 **Stop** finishes the article being downloaded, then stops.
-
-The first time it opens, a short **welcome guide** shows what it does, offers to download the browser (Chromium) when
-the installation does not carry one, and lets you choose the folder.
 
 From a terminal:
 
@@ -31,6 +32,29 @@ karamws "https://example.com/a/" "https://example.org/b/" -o articles          #
 Options: `--delay SECONDS`, `--ignore-robots`, `--no-browser`, `--version`. The articles are saved as
 `output/<site>/<title>-<hash>.md`; running again skips what is already saved, so an interrupted run can simply be
 started again.
+
+## Telegram
+
+1. **Get an API ID and hash**, once. Telegram gives every user a pair for free: sign in at https://my.telegram.org and
+   open *API development tools*. Type them in **Preferences, Telegram**. They stay on this computer.
+2. In the **Telegram** tab, press **Sign In** and follow the steps: your phone number, the code Telegram sends to your
+   Telegram app, and your password if the account has two-step verification. You stay signed in until you press
+   **Sign Out**.
+3. Type the channel (`news_channel`, `@news_channel`, a `t.me` link, or its number), choose what to save (text, files, or
+   both) and the folder, and press **Start**.
+
+Each channel gets its own folder, `<folder>/<channel>/`, with `messages.txt` (every message with its views, reactions,
+date and link) and `files/`. You can limit the files to some types (`pdf, mp4`) or to names that contain a word.
+
+- It **continues where it stopped**: stop it, close the program or lose the connection, and the next run does only what
+  is left. Nothing is written twice and no file is lost; a file only has its real name once it is downloaded completely.
+- Two different files with the same name are both kept; the same file is never downloaded again.
+- When Telegram asks it to slow down, it waits and goes on.
+- The session (what keeps you signed in) is a file only you can read, in the program's data folder. It gives access to
+  your account: do not share it. **Sign Out** removes it.
+
+The first time it opens, a short **welcome guide** shows what it does, offers to download the browser (Chromium) when
+the installation does not carry one, and lets you choose the folder.
 
 ## License
 

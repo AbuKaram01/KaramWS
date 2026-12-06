@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "KaramWS"
 version = "0.1.0"
-description = "Save web articles as Markdown files, from their links. Karam Web Scraper."
+description = "Save web articles as Markdown files and archive Telegram channels. Karam Web Scraper."
 readme = "README.md"
 authors = [{ name = "AbuKaram01", email = "abukaram01@proton.me" }]
 license = "AGPL-3.0-or-later"

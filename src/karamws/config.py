@@ -45,6 +45,12 @@ class AppConfig:
     history_limit: int = DEFAULT_HISTORY_LIMIT
     # Set once the first-run welcome guide has been shown, so it never reappears by itself.
     welcome_done: bool = False
+    # The tab that was open when the window was closed: "articles" or "telegram".
+    last_tab: str = "articles"
+    # Where the Telegram archives are saved (empty = the default folder, Documents/Telegram) and what they save:
+    # "both", "text" or "files".
+    telegram_output_dir: str = ""
+    telegram_mode: str = "both"
 
     @property
     def history_keep(self) -> int:

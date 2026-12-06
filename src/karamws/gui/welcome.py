@@ -33,6 +33,8 @@ _FEATURES = (
     ("web-browser-symbolic", "One link, one article",
      "Paste the link of an article and press Add, then add as many more as you like. When you press Start, KaramWS "
      "saves each article as a Markdown file."),
+    ("mail-send-symbolic", "Telegram channels",
+     "Sign in once in the Telegram tab, then save a channel's messages into a text file and its files into a folder."),
     ("emblem-documents-symbolic", "Pages that need JavaScript",
      "Some sites only show their text after JavaScript runs. KaramWS opens those in a real browser (Chromium) when "
      "it has to."),
@@ -125,9 +127,10 @@ class WelcomeDialog(Adw.Dialog):
             features.add(row)
         page = Adw.StatusPage(
             icon_name=icon, title="Welcome to KaramWS",
-            description="Save web articles as files on your own computer.",
+            description="Save web articles and Telegram channels on your own computer.",
             child=features,
         )
+        page.add_css_class("compact")  # a smaller icon, so the four rows fit without scrolling
         return _scrolled(page)
 
     def _browser_page(self) -> Gtk.Widget:

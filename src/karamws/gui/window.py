@@ -1,27 +1,24 @@
 # SPDX-FileCopyrightText: 2026 AbuKaram01
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""The main window: ties the form, the Start/Stop button, the results and the worker together."""
+"""The main window: the header with its tab switcher and menu, and the two tabs (Articles and Telegram)."""
 
-from pathlib import Path
-
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gio, GObject, Gtk
 
 from .. import winsupport
-from ..config import AppConfig
-from ..core import ScrapeStatus
-from ..core.history import HistoryEntry, new_entry
-from .form import LinkForm
+from ..config import AppConfig, update_saved_config
+from ..core.history import HistoryEntry
 from .history_dialog import HistoryDialog
-from .presentation import finish_headline, finish_notification, job_outcome
-from .request import ScrapeRequest
-from .results import ResultsView
-from .worker import ScrapeWorker
+from .tabs.articles_tab import ArticlesTab
+from .tabs.base import Host
+from .tabs.telegram_tab import TelegramTab
 
 _WINDOW_WIDTH = 560
 _WINDOW_HEIGHT = 780
-_CONTENT_MAX_WIDTH = 640
-_NOTIFICATION_ID = "scrape-finished"
+_NOTIFICATION_ID = "job-finished"
+
+ARTICLES_TAB = "articles"
+TELEGRAM_TAB = "telegram"
 
 # The entries of the header-bar menu as (label, application action). The application defines the actions.
 _MENU_ITEMS = [
@@ -41,15 +38,18 @@ class MainWindow(Adw.ApplicationWindow):
             default_width=_WINDOW_WIDTH,
             default_height=_WINDOW_HEIGHT,
         )
-        self._worker: ScrapeWorker | None = None
-        self._request: ScrapeRequest | None = None
         self._history_dialog: HistoryDialog | None = None
 
-        self._form = LinkForm(notify=self.show_toast)
-        self._results = ResultsView(on_open_folder=self._open_output_folder)
-        self._action_button = Gtk.Button(halign=Gtk.Align.CENTER)
-        self._action_button.connect("clicked", lambda _button: self._on_action_clicked())
-        self._show_start_button()
+        host = Host(self.show_toast, self._notify_finished, self._open_folder)
+        self._articles = ArticlesTab(host, application.history, self._refresh_history_dialog)
+        self._telegram = TelegramTab(host)
+
+        self._stack = Adw.ViewStack()
+        self._stack.add_titled_with_icon(self._articles, ARTICLES_TAB, "Articles", "text-x-generic-symbolic")
+        self._stack.add_titled_with_icon(self._telegram, TELEGRAM_TAB, "Telegram", "mail-send-symbolic")
+        saved_tab = AppConfig.load().last_tab
+        self._stack.set_visible_child_name(saved_tab if saved_tab in (ARTICLES_TAB, TELEGRAM_TAB) else ARTICLES_TAB)
+        self._stack.connect("notify::visible-child-name", self._on_tab_changed)
 
         self._toasts = Adw.ToastOverlay(child=self._build_layout())
         self.set_content(self._toasts)
@@ -60,37 +60,35 @@ class MainWindow(Adw.ApplicationWindow):
     # --- Building ---
 
     def _build_layout(self) -> Adw.ToolbarView:
-        content = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=18,
-            vexpand=True,
-            margin_top=24,
-            margin_bottom=24,
-            margin_start=12,
-            margin_end=12,
-        )
-        for widget in (self._form, self._action_button, self._results):
-            content.append(widget)
-        scroller = Gtk.ScrolledWindow(
-            child=Adw.Clamp(child=content, maximum_size=_CONTENT_MAX_WIDTH),
-            hscrollbar_policy=Gtk.PolicyType.NEVER,
-        )
-        view = Adw.ToolbarView(content=scroller)
-        view.add_top_bar(self._build_header())
+        switcher_title = Adw.ViewSwitcherTitle(stack=self._stack, title="KaramWS")
+        header = self._build_header(switcher_title)
+        # On a narrow window the switcher leaves the header and takes a bar at the bottom.
+        switcher_bar = Adw.ViewSwitcherBar(stack=self._stack)
+        switcher_title.bind_property("title-visible", switcher_bar, "reveal", GObject.BindingFlags.SYNC_CREATE)
+        view = Adw.ToolbarView(content=self._stack)
+        view.add_top_bar(header)
+        view.add_bottom_bar(switcher_bar)
         return view
 
     @staticmethod
-    def _build_header() -> Adw.HeaderBar:
+    def _build_header(switcher_title: Adw.ViewSwitcherTitle) -> Adw.HeaderBar:
         menu = Gio.Menu()
         for label, action in _MENU_ITEMS:
             menu.append(label, action)
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="Main Menu", primary=True)
         menu_button.set_menu_model(menu)
-        header = Adw.HeaderBar()
+        header = Adw.HeaderBar(title_widget=switcher_title)
         header.pack_end(menu_button)
         return header
 
     # --- Used by the application's menu actions ---
+
+    @property
+    def visible_tab(self) -> str:
+        return self._stack.get_visible_child_name()
+
+    def show_tab(self, name: str) -> None:
+        self._stack.set_visible_child_name(name)
 
     def show_toast(self, message: str) -> None:
         self._toasts.add_toast(Adw.Toast(title=message))
@@ -103,63 +101,28 @@ class MainWindow(Adw.ApplicationWindow):
             self._history_dialog = dialog
             dialog.present(self)
 
-    # --- Running a job ---
+    def telegram_settings_changed(self) -> None:
+        """Preferences may have changed the API ID and hash: the Telegram tab looks again at who is signed in."""
+        self._telegram.refresh_account()
 
-    def _on_action_clicked(self) -> None:
-        if self._worker is None:
-            self._start()
-        else:
-            self._stop()
+    # --- Tabs ---
 
-    def _start(self) -> None:
-        request = self._form.build_request()
-        if request is None:
-            return
-        self._request = request
-        self._form.set_busy(True)
-        self._results.start()
-        self._show_stop_button()
-        self._worker = ScrapeWorker(request, self._results.add, self._on_finished)
-        self._worker.start()
-
-    def _stop(self) -> None:
-        self._worker.cancel()
-        self._action_button.set_sensitive(False)
-        self._results.show_stopping()
-
-    def _on_finished(self, error: str | None) -> None:
-        cancelled = self._worker.cancelled
-        headline = finish_headline(cancelled, error)
-        self._worker = None
-        self._form.set_busy(False)
-        self._show_start_button()
-        self._results.finish(headline)
-        config = AppConfig.load()
-        self._record_in_history(config, job_outcome(cancelled, error))
-        if config.notify_when_done:
-            self._notify_finished(*finish_notification(headline, self._results.counts))
-
-    def _record_in_history(self, config: AppConfig, outcome: str) -> None:
-        counts = self._results.counts
-        total = sum(counts.values())
-        if not config.history_enabled or total == 0:
-            return
-        request = self._request
-        entry = new_entry(
-            request.urls, str(request.output_dir),
-            counts[ScrapeStatus.SAVED], counts[ScrapeStatus.SKIPPED], counts[ScrapeStatus.FAILED], outcome,
-        )
-        self.get_application().history.add(entry, config.history_keep)
-        if self._history_dialog is not None:
-            self._history_dialog.refresh()
+    def _on_tab_changed(self, *_args) -> None:
+        name = self.visible_tab
+        update_saved_config(last_tab=name)
+        if name == TELEGRAM_TAB:
+            self._telegram.refresh_account()
 
     def _use_history_entry(self, entry: HistoryEntry) -> bool:
-        """Put an entry of the history back in the form. Not while a job is running."""
-        if self._worker is not None:
-            self.show_toast("Wait for the current job to finish.")
+        """Put an entry of the history back in the Articles tab (and show it)."""
+        if not self._articles.use_history_entry(entry):
             return False
-        self._form.set_fields(entry.urls, Path(entry.output_dir))
+        self.show_tab(ARTICLES_TAB)
         return True
+
+    def _refresh_history_dialog(self) -> None:
+        if self._history_dialog is not None:
+            self._history_dialog.refresh()
 
     # --- Telling the user ---
 
@@ -176,28 +139,10 @@ class MainWindow(Adw.ApplicationWindow):
         notification.set_default_action("app.show-window")
         self.get_application().send_notification(_NOTIFICATION_ID, notification)
 
-    def _open_output_folder(self) -> None:
-        self._open_folder(str(self._form.output_dir))
-
     def _open_folder(self, folder: str) -> None:
         Gtk.FileLauncher.new(Gio.File.new_for_path(folder)).launch(self, None, None)
 
     def _on_close_request(self, _window: Gtk.Window) -> bool:
-        if self._worker is not None:
-            self._worker.cancel()
+        self._articles.cancel()
+        self._telegram.cancel()
         return False
-
-    # --- The Start / Stop button ---
-
-    def _show_start_button(self) -> None:
-        self._style_action_button("Start", add="suggested-action", remove="destructive-action")
-
-    def _show_stop_button(self) -> None:
-        self._style_action_button("Stop", add="destructive-action", remove="suggested-action")
-
-    def _style_action_button(self, label: str, add: str, remove: str) -> None:
-        self._action_button.set_label(label)
-        self._action_button.set_sensitive(True)
-        self._action_button.remove_css_class(remove)
-        self._action_button.add_css_class(add)
-        self._action_button.add_css_class("pill")

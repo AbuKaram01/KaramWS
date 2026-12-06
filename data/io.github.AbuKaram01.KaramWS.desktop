@@ -2,7 +2,7 @@
 Type=Application
 Name=KaramWS
 GenericName=Web Scraper
-Comment=Save web articles as Markdown files, from their links
+Comment=Save web articles and Telegram channels on your own computer
 Exec=karamws-gui
 Icon=io.github.AbuKaram01.KaramWS
 Terminal=false

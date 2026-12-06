@@ -17,7 +17,7 @@
 pkgname=karamws
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Karam Web Scraper - save web articles as Markdown files, from their links'
+pkgdesc='Karam Web Scraper - save web articles and Telegram channels on your own computer'
 arch=('x86_64')
 url='https://github.com/AbuKaram01/KaramWS'
 license=('AGPL-3.0-or-later')

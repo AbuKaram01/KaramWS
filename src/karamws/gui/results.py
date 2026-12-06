@@ -59,7 +59,7 @@ class ResultsView(Gtk.Box):
 
     def add(self, event: ScrapeEvent) -> None:
         self._counts[event.status] += 1
-        row = _build_row(describe_event(event))
+        row = build_row(describe_event(event))
         self._list.prepend(row)
         self._rows.append(row)
         if len(self._rows) > _MAX_VISIBLE_ROWS:
@@ -81,7 +81,8 @@ class ResultsView(Gtk.Box):
         self._open_button.set_visible(self._counts[ScrapeStatus.SAVED] > 0)
 
 
-def _build_row(row: EventRow) -> Adw.ActionRow:
+def build_row(row: EventRow) -> Adw.ActionRow:
+    """The list row for one line of progress (shared by the Articles and Telegram tabs)."""
     widget = Adw.ActionRow(
         title=row.title,
         subtitle=row.subtitle,

@@ -110,3 +110,31 @@ class FakeClient:
             return file
         finally:
             self.running -= 1
+
+
+class SignedInClient(FakeClient):
+    """A fake client that can also be asked who is signed in (what the Telegram tab and its worker ask first)."""
+
+    def __init__(self, messages=(), entity=None, *, authorized=True):
+        super().__init__(list(messages), entity)
+        self.authorized = authorized
+        self.connected = False
+        self.logged_out = False
+
+    async def connect(self):
+        self.connected = True
+
+    async def disconnect(self):
+        self.connected = False
+
+    async def is_user_authorized(self):
+        return self.authorized
+
+    async def get_me(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(first_name="Ali", last_name="Karam", username="ali", phone="201001234567")
+
+    async def log_out(self):
+        self.logged_out = True
+        self.authorized = False
