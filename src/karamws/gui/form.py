@@ -127,7 +127,7 @@ class LinkForm(Gtk.Box):
         if url in self._rows:
             return
         row = Adw.ActionRow(title=_shown(url), tooltip_text=url, use_markup=False, title_lines=1)
-        row.add_prefix(Gtk.Image.new_from_icon_name("emblem-documents-symbolic"))
+        row.add_prefix(Gtk.Image.new_from_icon_name("text-x-generic-symbolic"))
         remove = Gtk.Button(
             icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove this link",
             css_classes=["flat"],
