@@ -177,7 +177,6 @@ cp -a $payload/. %{buildroot}/
 
 %files
 /opt/karamws
-/usr/bin/karamws
 /usr/bin/karamws-gui
 /usr/lib/karamws
 /usr/share/applications/*.desktop

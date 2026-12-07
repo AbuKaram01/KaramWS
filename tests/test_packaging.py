@@ -244,3 +244,35 @@ def test_the_deb_built_from_the_project_holds_what_the_install_scripts_expect(tm
         ["dpkg-deb", "--fsys-tarfile", str(deb)], capture_output=True, check=True,
     ).stdout
     assert b"exec /opt/karamws/venv/bin/python3 -m karamws.gui" in launcher
+
+
+# --- a real .rpm ---
+
+@pytest.mark.skipif(shutil.which("rpmbuild") is None or shutil.which("rpm") is None, reason="needs rpmbuild")
+@needs_bash
+def test_the_rpm_built_from_the_project_holds_what_the_install_scripts_expect(tmp_path):
+    copy = tmp_path / "KaramWS"
+    left_out = shutil.ignore_patterns(".venv", "__pycache__", "work", "dist", ".git", "*.egg-info")
+    shutil.copytree(ROOT, copy, ignore=left_out)
+    build = subprocess.run(["bash", str(copy / "packaging" / "build.sh")], capture_output=True, text=True, check=False)
+    assert build.returncode == 0, build.stdout + build.stderr
+    package = next((copy / "packaging" / "dist").glob("karamws-*.x86_64.rpm"))
+    assert karamws.__version__ in package.name
+
+    listing = subprocess.run(["rpm", "-qlp", str(package)], capture_output=True, text=True, check=True)
+    listing = listing.stdout.splitlines()
+    for expected in (
+        "/usr/bin/karamws-gui",
+        "/usr/lib/karamws/setup-venv",
+        f"/usr/share/applications/{APP_ID}.desktop",
+        f"/usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg",
+        "/opt/karamws/src/pyproject.toml",
+        "/opt/karamws/src/src/karamws/__init__.py",
+    ):
+        assert expected in listing, expected
+    assert "/usr/bin/karamws" not in listing  # no command line any more
+
+    requires = subprocess.run(["rpm", "-qRp", str(package)], capture_output=True, text=True, check=True).stdout
+    for needed in ("python3-gobject", "libadwaita >= 1.5", "nss"):
+        assert needed in requires, needed
+
