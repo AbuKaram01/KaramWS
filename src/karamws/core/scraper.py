@@ -4,7 +4,7 @@
 """Ties fetching, extraction and storage together: it saves the articles whose links it is given.
 
 Nothing here prints or reads input: scrape() yields ScrapeEvent objects, so a
-command line, a GUI or a test can all drive it the same way.
+window or a test can drive it the same way.
 """
 
 from collections.abc import Iterable, Iterator, Sequence

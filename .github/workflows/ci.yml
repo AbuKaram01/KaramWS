@@ -53,8 +53,10 @@ jobs:
           sudo apt-get install -y ./packaging/dist/karamws_*_amd64.deb
       - name: The environment and the browser are where the program looks for them
         run: |
-          karamws --version
+          test -x /usr/bin/karamws-gui
           test -x /opt/karamws/venv/bin/python3
+          # Every library the program needs is in the package's environment (a missing one fails here, not on a user's PC).
+          /opt/karamws/venv/bin/python3 -c "import karamws, karamws.core, karamws.telegram; print('KaramWS', karamws.__version__)"
           ls /opt/karamws/browsers
           ls /opt/karamws/browsers | grep -q '^chromium_headless_shell-'
       - name: Scrape a JavaScript page with the installed program
@@ -69,8 +71,19 @@ jobs:
           PAGE
           (cd /tmp/site && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &)
           sleep 2
-          env -u PLAYWRIGHT_BROWSERS_PATH karamws http://127.0.0.1:8765/2026/js-post/ \
-              --delay 0 -o /tmp/out
+          cat > /tmp/scrape_js.py << 'SCRAPE'
+          import sys
+          from pathlib import Path
+
+          from karamws.core import ScrapeStatus, ScraperConfig, build_scraper
+
+          with build_scraper(Path("/tmp/out"), ScraperConfig(request_delay_seconds=0)) as scraper:
+              events = list(scraper.scrape(["http://127.0.0.1:8765/2026/js-post/"]))
+          for event in events:
+              print(f"[{event.status.value}] {event.url}  {event.detail}")
+          sys.exit(0 if events and all(event.status is ScrapeStatus.SAVED for event in events) else 1)
+          SCRAPE
+          env -u PLAYWRIGHT_BROWSERS_PATH /opt/karamws/venv/bin/python3 /tmp/scrape_js.py
           grep -rq 'only after JavaScript has run' /tmp/out
       - name: Remove it again (the install folder goes away entirely)
         run: |
@@ -406,6 +419,22 @@ jobs:
           print("site built in", root)
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'build_site.py') -Encoding utf8
           & $python (Join-Path $env:RUNNER_TEMP 'build_site.py') $site
+          @'
+          import sys
+          from pathlib import Path
+
+          from karamws.core import ScrapeStatus, ScraperConfig, build_scraper
+
+          # A redirected Windows console is cp1252, which has no Arabic letters: show them as escapes instead of failing
+          # after the article was saved.
+          sys.stdout.reconfigure(errors="backslashreplace")
+          output, *links = sys.argv[1:]
+          with build_scraper(Path(output), ScraperConfig(request_delay_seconds=0)) as scraper:
+              events = list(scraper.scrape(links))
+          for event in events:
+              print(f"[{event.status.value}] {event.url}  {event.detail}")
+          sys.exit(0 if events and all(event.status is not ScrapeStatus.FAILED for event in events) else 1)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'scrape.py') -Encoding utf8
           $server = Start-Process -FilePath $python -PassThru -WindowStyle Hidden `
               -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', $site
           Start-Sleep -Seconds 3
@@ -415,8 +444,8 @@ jobs:
                   @('http://127.0.0.1:8765/2026/two/', 'http://127.0.0.1:8765/2026/three/', 'http://127.0.0.1:8765/js/post/')
               )
               foreach ($run in $runs) {
-                  & $python -m karamws @run --delay 0 -o $out
-                  if ($LASTEXITCODE -ne 0) { throw "karamws failed for $($run -join ' ') (exit code $LASTEXITCODE)" }
+                  & $python (Join-Path $env:RUNNER_TEMP 'scrape.py') $out @run
+                  if ($LASTEXITCODE -ne 0) { throw "The scrape failed for $($run -join ' ') (exit code $LASTEXITCODE)" }
               }
               $files = @(Get-ChildItem (Join-Path $out '127.0.0.1') -Filter *.md)
               "$($files.Count) articles saved:"

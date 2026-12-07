@@ -27,7 +27,6 @@ dependencies = [
 ]
 
 [project.scripts]
-karamws = "karamws.cli:main"
 karamws-gui = "karamws.gui.application:main"
 
 [project.optional-dependencies]

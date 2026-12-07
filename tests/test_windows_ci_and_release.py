@@ -66,7 +66,7 @@ def test_the_linux_package_is_installed_and_used_in_ci_with_nothing_configured()
     # The runner's package lists can be stale (a 404 for a dependency in a real run): refresh them first.
     assert job.index("sudo apt-get update") < job.index("apt-get install -y ./packaging/dist/karamws_")
     # The program has to find the Chromium of the package by itself.
-    assert "env -u PLAYWRIGHT_BROWSERS_PATH karamws" in job
+    assert "env -u PLAYWRIGHT_BROWSERS_PATH /opt/karamws/venv/bin/python3" in job
     assert "test ! -e /opt/karamws" in job  # Removing it leaves nothing behind.
 
 

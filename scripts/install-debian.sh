@@ -82,4 +82,3 @@ echo "    source ${PROJECT_ROOT}/.venv/bin/activate"
 echo "    karamws-gui"
 echo
 echo "  It should also now appear in your applications menu as \"KaramWS\"."
-echo "  The command line works the same way:  karamws --help"

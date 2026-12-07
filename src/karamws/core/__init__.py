@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 AbuKaram01
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""The scraping engine: no GUI and no printing, so a command line, a window or a test can all drive it."""
+"""The scraping engine: no GUI and no printing, so a window or a test can drive it."""
 
 from .config import ScraperConfig
 from .models import Article, ScrapeEvent, ScrapeStatus

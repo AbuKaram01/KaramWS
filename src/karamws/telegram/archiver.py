@@ -4,7 +4,7 @@
 """Archives a Telegram channel: its messages into a text file and its attachments into a folder.
 
 The archiver does not connect to Telegram or print anything: it is given a connected client and a function to tell
-what happens to, so a window, a test or a command line can all drive it the same way.
+what happens to, so a window or a test can drive it the same way.
 
 What it promises when a run is stopped, fails or the computer dies half way:
 

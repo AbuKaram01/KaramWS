@@ -71,8 +71,7 @@ build_payload() {
     mkdir -p "$payload/usr/bin"
     # A package always installs to the same place, so these paths are always right.
     printf '#!/bin/sh\nexec /opt/karamws/venv/bin/python3 -m karamws.gui "$@"\n' > "$payload/usr/bin/karamws-gui"
-    printf '#!/bin/sh\nexec /opt/karamws/venv/bin/python3 -m karamws "$@"\n' > "$payload/usr/bin/karamws"
-    chmod 755 "$payload/usr/bin/karamws-gui" "$payload/usr/bin/karamws"
+    chmod 755 "$payload/usr/bin/karamws-gui"
 
     mkdir -p "$payload/usr/share/applications" "$payload/usr/share/icons" "$payload/usr/share/licenses/karamws"
     cp "$PROJECT_ROOT/data/${APP_ID}.desktop" "$payload/usr/share/applications/"

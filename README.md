@@ -22,16 +22,9 @@ remove it, and you can paste several at once. Choose the folder (default `Docume
 the articles are saved in the order you added them, and a link that cannot be read does not stop the others.
 **Stop** finishes the article being downloaded, then stops.
 
-From a terminal:
-
-```bash
-karamws "https://example.com/2026/some-post/"                                  # one article
-karamws "https://example.com/a/" "https://example.org/b/" -o articles          # several, into ./articles
-```
-
-Options: `--delay SECONDS`, `--ignore-robots`, `--no-browser`, `--version`. The articles are saved as
-`output/<site>/<title>-<hash>.md`; running again skips what is already saved, so an interrupted run can simply be
-started again.
+The articles are saved as `<folder>/<site>/<title>-<hash>.md`; running again skips what is already saved, so an
+interrupted run can simply be started again. The pause between requests, `robots.txt` and the browser can be changed
+in **Preferences**.
 
 ## Telegram
 

@@ -62,11 +62,7 @@ package() {
 # A package always installs to the same place, so this path is always right.
 exec /opt/karamws/venv/bin/python3 -m karamws.gui "$@"
 LAUNCHER
-    cat > "$pkgdir/usr/bin/karamws" << 'LAUNCHER'
-#!/bin/sh
-exec /opt/karamws/venv/bin/python3 -m karamws "$@"
-LAUNCHER
-    chmod 755 "$pkgdir/usr/bin/karamws-gui" "$pkgdir/usr/bin/karamws"
+    chmod 755 "$pkgdir/usr/bin/karamws-gui"
 
     install -Dm644 "$root/data/$app_id.desktop" "$pkgdir/usr/share/applications/$app_id.desktop"
     install -d "$pkgdir/usr/share/icons"

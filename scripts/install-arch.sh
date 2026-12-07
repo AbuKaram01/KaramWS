@@ -97,7 +97,6 @@ echo "    source ${PROJECT_ROOT}/.venv/bin/activate"
 echo "    karamws-gui"
 echo
 echo "  It should also now appear in your applications menu as \"KaramWS\"."
-echo "  The command line works the same way:  karamws --help"
 echo
 echo "Note: after an Arch update moves Python to a new minor version, re-run this"
 echo "script: it rebuilds .venv for the new Python."

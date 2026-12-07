@@ -4,8 +4,8 @@
 """KaramWS (Karam Web Scraper): saves web articles as Markdown files from their links, and the messages and files
 of Telegram channels.
 
-Everything runs on your own computer. The scraping engine is in ``karamws.core``, the graphical interface in
-``karamws.gui`` and the command line in ``karamws.cli``.
+Everything runs on your own computer. The article engine is in ``karamws.core``, the Telegram archiver in
+``karamws.telegram`` and the graphical interface in ``karamws.gui``.
 """
 
 __version__ = "0.1.0"

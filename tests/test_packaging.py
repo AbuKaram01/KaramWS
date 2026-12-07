@@ -217,7 +217,6 @@ def test_the_deb_built_from_the_project_holds_what_the_install_scripts_expect(tm
     listing = subprocess.run(["dpkg-deb", "-c", str(deb)], capture_output=True, text=True, check=True).stdout
     for expected in (
         "./usr/bin/karamws-gui",
-        "./usr/bin/karamws",
         "./usr/lib/karamws/setup-venv",
         f"./usr/share/applications/{APP_ID}.desktop",
         f"./usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg",
@@ -228,6 +227,7 @@ def test_the_deb_built_from_the_project_holds_what_the_install_scripts_expect(tm
         "./opt/karamws/src/src/karamws/__init__.py",
     ):
         assert expected in listing, expected
+    assert not any(line.endswith(" ./usr/bin/karamws") for line in listing.splitlines())  # no command line any more
 
     control = subprocess.run(["dpkg-deb", "-f", str(deb)], capture_output=True, text=True, check=True).stdout
     depends = next(line for line in control.splitlines() if line.startswith("Depends:"))
