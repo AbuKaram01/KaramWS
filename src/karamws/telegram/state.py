@@ -9,18 +9,38 @@ between runs (only text first, then text and files):
 * the text part: where the messages are written, and the highest message number whose text is safely in that file;
 * the files part: which folder the files go to, the highest message number up to which every file has been dealt
   with, and which message each downloaded file belongs to.
+
+Each part also remembers where in time what it saved begins, so that a later run knows whether a time period it is
+asked for is already covered, can simply be continued, or needs the part to start over (see ``covers_from``).
 """
 
 import json
 import os
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+
+# What ``PartState.since`` holds for a part that began at the very first message of the channel. It is also what a
+# state file from before time periods existed means: every run then began there.
+FROM_THE_BEGINNING = ""
 
 
 @dataclass
 class PartState:
     target: str = ""  # the file (text) or the folder (files) this part has been writing to
     done: int = 0  # every message up to this number is finished for this part
+    since: str = FROM_THE_BEGINNING  # when the messages this part saved begin: an ISO moment, or from the beginning
+
+    def covers_from(self, wanted: datetime | None) -> bool:
+        """Whether what this part saved already reaches back as far as ``wanted`` (None: the first message)."""
+        if self.since == FROM_THE_BEGINNING:
+            return True
+        if wanted is None:
+            return False
+        try:
+            return datetime.fromisoformat(self.since) <= wanted
+        except (ValueError, TypeError):
+            return False  # a moment that cannot be read tells nothing: start over to be sure
 
 
 @dataclass
@@ -58,8 +78,8 @@ class StateStore:
         temporary.write_text(
             json.dumps(
                 {
-                    "text": {"target": state.text.target, "done": state.text.done},
-                    "files": {"target": state.files.target, "done": state.files.done},
+                    "text": _saved(state.text),
+                    "files": _saved(state.files),
                     "downloaded": state.downloaded,
                 },
                 ensure_ascii=False,
@@ -73,13 +93,19 @@ class StateStore:
         return self._directory / f"{safe or 'channel'}.json"
 
 
+def _saved(part: PartState) -> dict:
+    return {"target": part.target, "done": part.done, "since": part.since}
+
+
 def _part(data) -> PartState:
     if not isinstance(data, dict):
         return PartState()
     target, done = data.get("target"), data.get("done")
+    since = data.get("since", FROM_THE_BEGINNING)  # a file from before time periods has none: it began at the start
     return PartState(
         target=target if isinstance(target, str) else "",
         done=done if isinstance(done, int) and not isinstance(done, bool) and done >= 0 else 0,
+        since=since if isinstance(since, str) else "unknown",  # damaged: covers nothing, so the part starts over
     )
 
 

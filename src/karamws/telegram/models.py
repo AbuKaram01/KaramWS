@@ -4,6 +4,7 @@
 """What the Telegram archiver is asked to do and what it reports back: plain data, no Telegram library involved."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -31,6 +32,10 @@ class ArchiveSettings:
     extensions: frozenset[str] = frozenset()  # lower case, without the dot; empty means every kind of file
     name_contains: str = ""  # only attachments whose name has this in it (lower case); empty means all
     resume: bool = True  # continue from where the last run of this channel stopped
+    # The period to save, as two moments with a time zone: messages sent from ``since`` (included) until ``until``
+    # (not included). None on a side means no limit on that side.
+    since: datetime | None = None
+    until: datetime | None = None
 
     def problem(self) -> str | None:
         """A sentence telling the user what is missing, or None when the settings can be run."""
@@ -40,6 +45,8 @@ class ArchiveSettings:
             return "Choose where to save the messages."
         if self.mode.saves_files and self.files_dir is None:
             return "Choose where to save the files."
+        if self.since is not None and self.until is not None and self.since >= self.until:
+            return "The time period ends before it starts."
         return None
 
 

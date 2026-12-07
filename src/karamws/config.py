@@ -51,6 +51,11 @@ class AppConfig:
     # "both", "text" or "files".
     telegram_output_dir: str = ""
     telegram_mode: str = "both"
+    # The time period of a Telegram archive: one of the keys of ``karamws.telegram.period.CHOICES``, and, for the
+    # custom range, its first and last day as ``2026-12-07`` (empty = not chosen yet).
+    telegram_period: str = "all"
+    telegram_period_from: str = ""
+    telegram_period_to: str = ""
 
     @property
     def history_keep(self) -> int:

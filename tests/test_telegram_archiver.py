@@ -4,11 +4,12 @@
 """The channel archiver, run against a fake Telegram: what it writes, what it skips, and how it goes on after a stop."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from telethon import errors
 
-from karamws.telegram import Archiver, ArchiveSettings, EventKind, Outcome, SaveMode
+from karamws.telegram import Archiver, ArchiveSettings, ArchiveStats, EventKind, Outcome, SaveMode
 from karamws.telegram.formatting import SEPARATOR_LINE
 from karamws.telegram.state import StateStore
 from telegram_support import FakeClient, FakeMessage, channel, document_media, photo_media, reactions
@@ -340,3 +341,191 @@ def test_the_counts_in_every_event_are_the_counts_at_that_moment(tmp_path):
     saved = [event for event in events if event.kind is EventKind.SAVED]
     assert [event.stats.files for event in saved] == [1, 2, 3]
     assert events[-1].kind is EventKind.PROGRESS and events[-1].stats.files == 3
+
+
+# --- A time period ---
+
+def at(day, hour=12):
+    """A moment of January 2026, in UTC."""
+    return datetime(2026, 1, day, hour, tzinfo=timezone.utc)
+
+
+def days(count, **kwargs):
+    """One message a day, 1 to ``count`` January 2026, each with a small document."""
+    return [
+        FakeMessage(id=n, text=f"message {n}", media=document_media(f"file{n}.pdf", size=n), date=at(n), **kwargs)
+        for n in range(1, count + 1)
+    ]
+
+
+def written_numbers(tmp_path):
+    """The numbers of the messages in the text file, in the order they are there."""
+    return [int(line.split()[1]) for line in text_of(tmp_path).splitlines() if line.startswith("message ")]
+
+
+def saved_state(tmp_path):
+    return StateStore(tmp_path / "state").load(str(channel().id))
+
+
+def test_only_the_messages_of_the_period_are_saved(tmp_path):
+    client = FakeClient(days(10))
+    result, _events = archive(tmp_path, client, mode=SaveMode.TEXT, since=at(3, 0), until=at(6, 0))
+    assert result.outcome is Outcome.DONE
+    assert written_numbers(tmp_path) == [3, 4, 5]
+    assert result.stats.messages == 3 and result.stats.texts == 3
+
+
+def test_the_channel_is_not_read_from_its_beginning_and_not_past_the_end_of_the_period(tmp_path):
+    client = FakeClient(days(10))
+    archive(tmp_path, client, mode=SaveMode.TEXT, since=at(3, 0), until=at(6, 0))
+    assert min(client.served) == 3  # nothing before the period was handed out
+    assert max(client.served) == 6  # the first message after it ends the walk, and nothing later is read
+
+
+def test_a_period_with_only_a_start_goes_to_the_end_and_one_with_only_an_end_starts_at_the_beginning(tmp_path):
+    archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(8, 0))
+    assert written_numbers(tmp_path) == [8, 9, 10]
+    archive(tmp_path / "second", FakeClient(days(10)), mode=SaveMode.TEXT, until=at(3, 0))
+    assert written_numbers(tmp_path / "second") == [1, 2]
+
+
+def test_the_start_of_a_period_is_included_and_its_end_is_not(tmp_path):
+    messages = [
+        FakeMessage(id=1, text="message 1", date=at(3, 0) - timedelta(seconds=1)),
+        FakeMessage(id=2, text="message 2", date=at(3, 0)),
+        FakeMessage(id=3, text="message 3", date=at(4, 0) - timedelta(seconds=1)),
+        FakeMessage(id=4, text="message 4", date=at(4, 0)),
+    ]
+    archive(tmp_path, FakeClient(messages), mode=SaveMode.TEXT, since=at(3, 0), until=at(4, 0))
+    assert written_numbers(tmp_path) == [2, 3]
+
+
+def test_a_message_older_than_the_period_that_telegram_sends_anyway_is_not_saved(tmp_path):
+    class Careless(FakeClient):
+        async def iter_messages(self, entity, reverse=True, min_id=0, offset_date=None, limit=None):
+            async for message in super().iter_messages(entity, reverse, min_id, None, limit):  # ignores the date
+                yield message
+
+    result, _events = archive(tmp_path, Careless(days(6)), mode=SaveMode.TEXT, since=at(4, 0))
+    assert written_numbers(tmp_path) == [4, 5, 6] and result.stats.messages == 3
+
+
+def test_the_period_limits_the_files_too(tmp_path):
+    client = FakeClient(days(10))
+    result, _events = archive(tmp_path, client, mode=SaveMode.FILES, since=at(3, 0), until=at(6, 0))
+    assert files_in(tmp_path) == ["file3.pdf", "file4.pdf", "file5.pdf"] and result.stats.files == 3
+
+
+def test_text_and_files_are_both_limited_by_one_period(tmp_path):
+    client = FakeClient(days(10))
+    archive(tmp_path, client, since=at(2, 0), until=at(4, 0))
+    assert written_numbers(tmp_path) == [2, 3] and files_in(tmp_path) == ["file2.pdf", "file3.pdf"]
+
+
+def test_a_period_without_messages_saves_nothing_and_is_done(tmp_path):
+    result, _events = archive(tmp_path, FakeClient(days(5)), since=at(20, 0))
+    assert result.outcome is Outcome.DONE and result.stats == ArchiveStats()
+    assert text_of(tmp_path) == "" and files_in(tmp_path) == []
+
+
+def test_a_period_that_ends_before_it_starts_is_explained_before_anything_happens(tmp_path):
+    client = FakeClient(days(5))
+    result, _events = archive(tmp_path, client, since=at(5, 0), until=at(3, 0))
+    assert result.outcome is Outcome.FAILED and "ends before it starts" in result.error
+    assert client.served == [] and not (tmp_path / "out").exists()
+
+
+def test_a_request_to_wait_while_looking_for_the_start_of_the_period_is_waited_out(tmp_path):
+    client = FakeClient(days(6))
+    client.flood_waits[3] = 0  # the first message of the period is where Telegram says "slow down"
+    result, events = archive(tmp_path, client, mode=SaveMode.TEXT, since=at(3, 0))
+    assert result.outcome is Outcome.DONE and written_numbers(tmp_path) == [3, 4, 5, 6]
+    assert any(event.kind is EventKind.NOTICE and "wait" in event.title for event in events)
+
+
+def test_each_part_remembers_when_what_it_saved_begins(tmp_path):
+    archive(tmp_path, FakeClient(days(10)), since=at(3, 0), until=at(6, 0))
+    state = saved_state(tmp_path)
+    assert state.text.since == at(3, 0).isoformat() and state.files.since == at(3, 0).isoformat()
+    archive(tmp_path / "all", FakeClient(days(3)))
+    assert saved_state(tmp_path / "all").text.since == ""  # nothing limited it: from the first message
+
+
+def test_the_same_period_run_again_does_only_what_is_new(tmp_path):
+    client = FakeClient(days(10))
+    archive(tmp_path, client, mode=SaveMode.TEXT, since=at(3, 0), until=at(6, 0))
+    again = FakeClient(days(10))
+    result, _events = archive(tmp_path, again, mode=SaveMode.TEXT, since=at(3, 0), until=at(6, 0))
+    assert result.stats.texts == 0 and written_numbers(tmp_path) == [3, 4, 5]
+    # One look at the first message of the period, then it goes on after the last message saved: the only message
+    # it reads is the one that ends the period.
+    assert again.served == [3, 6]
+
+
+def test_a_period_that_ends_later_goes_on_where_the_last_one_ended(tmp_path):
+    archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(3, 0), until=at(6, 0))
+    result, events = archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(3, 0), until=at(9, 0))
+    assert written_numbers(tmp_path) == [3, 4, 5, 6, 7, 8] and result.stats.texts == 3
+    assert not any(event.kind is EventKind.NOTICE for event in events)
+
+
+def test_a_period_that_starts_later_than_what_was_saved_adds_only_the_new_messages(tmp_path):
+    archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, until=at(4, 0))  # from the beginning to the 3rd
+    result, _events = archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(2, 0))
+    assert written_numbers(tmp_path) == list(range(1, 11)) and result.stats.texts == 7
+
+
+def test_a_period_that_starts_earlier_than_the_saved_text_saves_the_text_again_from_the_new_start(tmp_path):
+    archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(5, 0))
+    assert written_numbers(tmp_path) == [5, 6, 7, 8, 9, 10]
+    result, events = archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(2, 0))
+    assert written_numbers(tmp_path) == list(range(2, 11)) and result.stats.texts == 9  # none twice
+    assert any(event.kind is EventKind.NOTICE and "starts earlier" in event.title for event in events)
+    assert saved_state(tmp_path).text.since == at(2, 0).isoformat()
+
+
+def test_all_time_after_a_limited_period_saves_the_whole_channel(tmp_path):
+    archive(tmp_path, FakeClient(days(8)), mode=SaveMode.TEXT, since=at(5, 0))
+    archive(tmp_path, FakeClient(days(8)), mode=SaveMode.TEXT)
+    assert written_numbers(tmp_path) == list(range(1, 9))
+
+
+def test_a_period_after_the_end_of_what_was_saved_skips_the_messages_between(tmp_path):
+    archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, until=at(3, 0))  # 1 and 2
+    client = FakeClient(days(10))
+    result, _events = archive(tmp_path, client, mode=SaveMode.TEXT, since=at(7, 0))
+    assert written_numbers(tmp_path) == [1, 2, 7, 8, 9, 10] and result.stats.texts == 4
+    assert not any(3 <= number <= 6 for number in client.served)  # the gap was not even read
+    assert saved_state(tmp_path).text.since == at(7, 0).isoformat()  # what is remembered stays true
+
+
+def test_the_files_of_a_period_that_starts_earlier_are_checked_again_but_not_downloaded_twice(tmp_path):
+    first = FakeClient(days(10))
+    archive(tmp_path, first, mode=SaveMode.FILES, since=at(5, 0))
+    assert len(first.downloaded) == 6
+    second = FakeClient(days(10))
+    result, events = archive(tmp_path, second, mode=SaveMode.FILES, since=at(2, 0))
+    assert len(second.downloaded) == 3  # only 2, 3 and 4 are new
+    assert result.stats.files == 3 and result.stats.skipped == 6
+    assert files_in(tmp_path) == [f"file{n}.pdf" for n in (10, 2, 3, 4, 5, 6, 7, 8, 9)]
+    assert any(event.kind is EventKind.NOTICE and "files" in event.title for event in events)
+
+
+def test_without_continuing_the_period_is_saved_from_scratch(tmp_path):
+    archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(3, 0), until=at(6, 0))
+    archive(tmp_path, FakeClient(days(10)), mode=SaveMode.TEXT, since=at(4, 0), until=at(7, 0), resume=False)
+    assert written_numbers(tmp_path) == [4, 5, 6]
+
+
+def test_a_period_goes_with_a_stop_and_a_continue(tmp_path):
+    """Stopped half way through a period, the next run finishes the same period and repeats nothing."""
+    stop = asyncio.Event()
+    client = FakeClient(days(10))
+    client.on_download = lambda owner: stop.set() if owner == 5 else None
+    first, _events = archive(tmp_path, client, stop=stop, since=at(3, 0), until=at(9, 0))
+    assert first.outcome is Outcome.STOPPED
+    second, _events = archive(tmp_path, FakeClient(days(10)), since=at(3, 0), until=at(9, 0))
+    assert second.outcome is Outcome.DONE
+    assert written_numbers(tmp_path) == [3, 4, 5, 6, 7, 8]
+    assert files_in(tmp_path) == [f"file{n}.pdf" for n in (3, 4, 5, 6, 7, 8)]
+

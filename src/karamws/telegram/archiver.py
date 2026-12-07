@@ -13,11 +13,17 @@ What it promises when a run is stopped, fails or the computer dies half way:
 * a file is only ever in the folder under its final name when it was downloaded completely (it is downloaded to a
   ``.part`` file and renamed);
 * two different attachments with the same name are both kept, and the same attachment is never downloaded again.
+
+A time period (``since`` and ``until`` of the settings) limits what is saved. The walk starts at the first message of
+the period instead of reading the channel from its beginning, and ends at the first message after it. A saved part
+remembers when its messages begin: a later run goes on from where it stopped when that reaches back as far as the
+period asks, and starts the part over when it does not.
 """
 
 import asyncio
 import os
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from telethon import errors
@@ -28,7 +34,7 @@ from .formatting import format_message, human_size, message_link
 from .models import ArchiveEvent, ArchiveResult, ArchiveSettings, ArchiveStats, EventKind, Outcome
 from .naming import attachment_name, with_message_id
 from .problems import TelegramProblem, describe_error
-from .state import ChannelState, Frontier, PartState, StateStore
+from .state import FROM_THE_BEGINNING, ChannelState, Frontier, PartState, StateStore
 
 MAX_CONCURRENT_DOWNLOADS = 5
 INTER_MESSAGE_DELAY = 0.05  # seconds; keeps a long channel from being asked for too fast
@@ -38,6 +44,11 @@ PROGRESS_EVERY = 10  # messages between two reports of the counts
 FLOOD_RETRIES = 3  # how many times a download waits out Telegram's "slow down" before it gives up
 
 Emit = Callable[[ArchiveEvent], None]
+
+
+def _moment(when: datetime | None) -> str:
+    """How a part remembers when its messages begin: an ISO moment in UTC, or from the beginning of the channel."""
+    return FROM_THE_BEGINNING if when is None else when.astimezone(timezone.utc).isoformat()
 
 
 class Archiver:
@@ -68,6 +79,7 @@ class Archiver:
         self._frontier = Frontier(0)
         self._text = None  # the open text file
         self._text_mark = 0  # messages up to this number are already in the text file
+        self._rewrite_text = False  # the period reaches further back than the saved text: write it again
         self._files_mark = 0  # messages up to this number have had their files dealt with
         self._last_id = 0  # the last message handed out in this run
         self._tasks: set[asyncio.Task] = set()
@@ -111,7 +123,9 @@ class Archiver:
         watcher = asyncio.create_task(self._cancel_downloads_when_stopped())
         completed = False
         try:
-            await self._walk(start)
+            first = await self._start_of_period(start)
+            if first is not None:
+                await self._walk(first)
             if not self._stop.is_set():
                 await asyncio.gather(*self._tasks, return_exceptions=True)  # let the last downloads finish
             completed = True
@@ -136,17 +150,35 @@ class Archiver:
         """Decide, for the text and the files, whether this run continues the last one or starts over; return the
         message number to start after."""
         settings, state = self._settings, self._state
+        since = _moment(settings.since)
         starts = []
         if settings.mode.saves_text:
             target = str(settings.text_path)
-            if not settings.resume or state.text.target != target or not settings.text_path.is_file():
-                state.text = PartState(target, 0)
+            keep = settings.resume and state.text.target == target and settings.text_path.is_file()
+            if keep and not state.text.covers_from(settings.since):
+                if state.text.done:
+                    self._notice(
+                        "The time period starts earlier than the text saved before, so the text is saved again "
+                        "from the new start."
+                    )
+                keep = False
+                self._rewrite_text = True
+            if not keep:
+                state.text = PartState(target, 0, since)
             self._text_mark = state.text.done
             starts.append(state.text.done)
         if settings.mode.saves_files:
             target = str(settings.files_dir)
-            if not settings.resume or state.files.target != target or not settings.files_dir.is_dir():
-                state.files = PartState(target, 0)
+            keep = settings.resume and state.files.target == target and settings.files_dir.is_dir()
+            if keep and not state.files.covers_from(settings.since):
+                if state.files.done:
+                    self._notice(
+                        "The time period starts earlier than the files saved before, so the files are checked "
+                        "again from the new start. The ones already in the folder stay."
+                    )
+                keep = False
+            if not keep:
+                state.files = PartState(target, 0, since)
                 state.downloaded.clear()
             self._files_mark = state.files.done
             starts.append(state.files.done)
@@ -162,18 +194,65 @@ class Archiver:
                 settings.files_dir.mkdir(parents=True, exist_ok=True)
             if settings.mode.saves_text:
                 settings.text_path.parent.mkdir(parents=True, exist_ok=True)
-                self._text = open(settings.text_path, "a" if settings.resume else "w", encoding="utf-8")
+                append = settings.resume and not self._rewrite_text
+                self._text = open(settings.text_path, "a" if append else "w", encoding="utf-8")
         except OSError as error:
             raise TelegramProblem(f"Cannot write there: {error.strerror or error}") from error
 
+    async def _start_of_period(self, start: int) -> int | None:
+        """The message number to walk after: ``start``, or the one before the period's first message when that is
+        later. None when no message of the channel is in the period (or the run was stopped meanwhile).
+
+        A part that has not reached that far begins again at the period, so what it remembers stays true: every
+        message from its ``since`` to its ``done`` is saved.
+        """
+        since = self._settings.since
+        if since is None:
+            return start
+        first = await self._first_message_since(since)
+        if first is None:
+            return None
+        reach = first.id - 1
+        if reach > start:
+            for part in self._parts():
+                if part.done < reach:
+                    part.since = _moment(since)
+            start = self._last_id = reach
+        return start
+
+    def _parts(self) -> list[PartState]:
+        mode = self._settings.mode
+        return ([self._state.text] if mode.saves_text else []) + ([self._state.files] if mode.saves_files else [])
+
+    async def _first_message_since(self, since: datetime):
+        """The oldest message sent at or after ``since``, or None."""
+        before = since - timedelta(seconds=1)  # Telegram's offset leaves out its own moment; this keeps ``since`` in
+        while not self._stop.is_set():
+            try:
+                messages = self._client.iter_messages(self._entity, reverse=True, offset_date=before, limit=1)
+                async for message in messages:
+                    return message
+                return None
+            except errors.FloodWaitError as wait:
+                self._notice(f"Telegram asked to wait {wait.seconds} seconds. The archive goes on afterwards.")
+                if not await self._pause(wait.seconds):
+                    return None
+        return None
+
     async def _walk(self, start: int) -> None:
-        """Go through the messages after ``start``, oldest first, until the end of the channel or a stop."""
+        """Go through the messages after ``start``, oldest first, until the end of the channel (or of the period)
+        or a stop."""
         position = start
+        since, until = self._settings.since, self._settings.until
         while not self._stop.is_set():
             try:
                 async for message in self._client.iter_messages(self._entity, reverse=True, min_id=position):
                     if self._stop.is_set():
                         break
+                    if since is not None and message.date < since:
+                        continue  # Telegram should not send these; if it does, they are not in the period
+                    if until is not None and message.date >= until:
+                        return  # oldest first: everything after this message is after the period too
                     await self._handle(message)
                     position = self._last_id = message.id
                     await self._after_message()

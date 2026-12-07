@@ -5,6 +5,7 @@
 
 import threading
 from collections.abc import Callable
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from gi.repository import Adw, Gtk
@@ -17,8 +18,10 @@ from ...telegram.client import has_session, new_client
 from ...telegram.credentials import Credentials, load_credentials
 from ...telegram.layout import output_paths
 from ...telegram.naming import parse_extensions
+from ...telegram.period import CHOICES, CUSTOM, known_key, parse_day, period_bounds
 from ...telegram.problems import describe_error
 from ...telegram.runner import AsyncThread
+from ..date_row import DateRow
 from ..dispatch import run_on_main_thread
 from ..folders import choose_folder, saved_telegram_dir
 from ..presentation import display_path
@@ -30,6 +33,8 @@ from .base import Host, show_start, show_stop, tab_page
 
 _MODES = (SaveMode.BOTH, SaveMode.TEXT, SaveMode.FILES)
 _MODE_LABELS = ("Text and files", "Text only", "Files only")
+_PERIOD_KEYS = tuple(choice.key for choice in CHOICES)
+_PERIOD_LABELS = tuple(choice.label for choice in CHOICES)
 _NO_CREDENTIALS = "Add your API ID and hash in Preferences first."
 
 
@@ -62,6 +67,17 @@ class TelegramTab(Adw.Bin):
         self._mode.connect("notify::selected", self._on_mode_changed)
         self._channel = Adw.EntryRow(title="Channel (username, link or number)")
         self._channel.connect("changed", lambda row: row.remove_css_class("error"))
+        self._period = Adw.ComboRow(
+            title="Time period", subtitle="Only the messages sent in this period are saved",
+            model=Gtk.StringList.new(list(_PERIOD_LABELS)),
+        )
+        self._period.set_selected(_PERIOD_KEYS.index(known_key(config.telegram_period)))
+        self._period.connect("notify::selected", self._on_period_changed)
+        today = date.today()
+        self._first_day = DateRow(
+            "From", parse_day(config.telegram_period_from) or today - timedelta(days=7), self._on_days_changed,
+        )
+        self._last_day = DateRow("To", parse_day(config.telegram_period_to) or today, self._on_days_changed)
         self._types = Adw.EntryRow(title="File types (for example pdf, mp4)")
         self._name = Adw.EntryRow(title="File name contains")
         self._filters = Adw.ExpanderRow(title="Only some files", subtitle="Optional")
@@ -76,7 +92,9 @@ class TelegramTab(Adw.Bin):
 
         self._form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self._form.append(_group(self._account_row))
-        self._form.append(_group(self._mode, self._channel, self._filters, self._resume))
+        self._form.append(_group(
+            self._mode, self._channel, self._period, self._first_day, self._last_day, self._filters, self._resume,
+        ))
         self._form.append(_group(self._folder))
 
         self._results = TelegramResults(on_open_folder=self._open_folder)
@@ -86,6 +104,7 @@ class TelegramTab(Adw.Bin):
         self.set_child(tab_page([self._form, self._action_button, self._results]))
 
         self._on_mode_changed()
+        self._show_period_rows()
         self.refresh_account()
 
     @property
@@ -198,6 +217,24 @@ class TelegramTab(Adw.Bin):
         self._filters.set_visible(mode.saves_files)
         update_saved_config(telegram_mode=mode.value)
 
+    def _selected_period(self) -> str:
+        return _PERIOD_KEYS[self._period.get_selected()]
+
+    def _show_period_rows(self) -> None:
+        """The two days are only asked for when the period is a custom range."""
+        custom = self._selected_period() == CUSTOM
+        self._first_day.set_visible(custom)
+        self._last_day.set_visible(custom)
+
+    def _on_period_changed(self, *_args) -> None:
+        self._show_period_rows()
+        update_saved_config(telegram_period=self._selected_period())
+
+    def _on_days_changed(self, _day: date) -> None:
+        update_saved_config(
+            telegram_period_from=self._first_day.date.isoformat(), telegram_period_to=self._last_day.date.isoformat(),
+        )
+
     def _folder_button(self) -> Gtk.Button:
         button = Gtk.Button(
             icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Choose a folder",
@@ -227,6 +264,9 @@ class TelegramTab(Adw.Bin):
             self._channel.grab_focus()
             self._host.notify(str(error))
             return None
+        since, until = period_bounds(
+            self._selected_period(), self._first_day.date, self._last_day.date, datetime.now(timezone.utc),
+        )
         settings = ArchiveSettings(
             channel=channel,
             mode=mode,
@@ -235,6 +275,8 @@ class TelegramTab(Adw.Bin):
             extensions=parse_extensions(self._types.get_text()) if mode.saves_files else frozenset(),
             name_contains=self._name.get_text().strip().lower() if mode.saves_files else "",
             resume=self._resume.get_active(),
+            since=since,
+            until=until,
         )
         problem = settings.problem()
         if problem:

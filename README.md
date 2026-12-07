@@ -34,13 +34,20 @@ in **Preferences**.
    Telegram app, and your password if the account has two-step verification. You stay signed in until you press
    **Sign Out**.
 3. Type the channel (`news_channel`, `@news_channel`, a `t.me` link, or its number), choose what to save (text, files, or
-   both) and the folder, and press **Start**.
+   both), the time period and the folder, and press **Start**.
 
 Each channel gets its own folder, `<folder>/<channel>/`, with `messages.txt` (every message with its views, reactions,
 date and link) and `files/`. You can limit the files to some types (`pdf, mp4`) or to names that contain a word.
 
+The **time period** limits both the text and the files: all time, the last 24 hours, 7, 30 or 90 days or the last year,
+or a custom range of days (counted on your computer's clock, the last day included). KaramWS starts at the first message
+of the period and stops at its end, it does not read the whole channel. The dates in `messages.txt` stay in UTC.
+
 - It **continues where it stopped**: stop it, close the program or lose the connection, and the next run does only what
   is left. Nothing is written twice and no file is lost; a file only has its real name once it is downloaded completely.
+- It remembers where in time what it saved begins. A later period that starts after that, or the same one, goes on
+  from where it stopped; one that starts **earlier** saves the text again from the new start (the files already in the
+  folder are not downloaded again), and the program says so.
 - Two different files with the same name are both kept; the same file is never downloaded again.
 - When Telegram asks it to slow down, it waits and goes on.
 - The session (what keeps you signed in) is a file only you can read, in the program's data folder. It gives access to

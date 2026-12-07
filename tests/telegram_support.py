@@ -74,6 +74,7 @@ class FakeClient:
         self.on_download = None  # called as on_download(message_id) when a download starts
         self.running = 0
         self.most_running = 0
+        self.served: list[int] = []  # the number of every message handed out, in order: shows what was read
         self._media_owner: dict[int, int] = {}
 
     async def get_entity(self, reference):
@@ -81,14 +82,22 @@ class FakeClient:
             raise ValueError("Cannot find any entity corresponding to the input")
         return self.entity
 
-    async def iter_messages(self, entity, reverse=True, min_id=0):
+    async def iter_messages(self, entity, reverse=True, min_id=0, offset_date=None, limit=None):
+        """Like Telethon's with ``reverse``: oldest first, after ``min_id`` and after ``offset_date`` (not included)."""
         assert reverse, "the archiver reads from the oldest message"
+        handed_out = 0
         for message in self.messages:
             if message.id <= min_id:
                 continue
+            if offset_date is not None and not message.date > offset_date:
+                continue
             if message.id in self.flood_waits:
                 raise errors.FloodWaitError(request=None, capture=self.flood_waits.pop(message.id))
+            self.served.append(message.id)
             yield message
+            handed_out += 1
+            if limit is not None and handed_out >= limit:
+                return
 
     async def get_messages(self, entity, ids):
         return next(message for message in self.messages if message.id == ids)

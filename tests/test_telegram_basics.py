@@ -5,6 +5,8 @@
 
 import asyncio
 import socket
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from telethon import errors
@@ -220,3 +222,51 @@ def test_a_channel_key_cannot_point_outside_the_folder(tmp_path):
 )
 def test_errors_are_described_in_words_the_user_can_act_on(error, expected):
     assert expected in describe_error(error)
+
+
+def test_when_what_a_part_saved_begins_is_remembered_and_an_old_state_file_begins_at_the_start(tmp_path):
+    store = StateStore(tmp_path / "state")
+    store.save("77", ChannelState(PartState("/t.txt", 40, "2026-01-03T00:00:00+00:00"), PartState("/files", 38)))
+    loaded = store.load("77")
+    assert loaded.text.since == "2026-01-03T00:00:00+00:00" and loaded.files.since == ""
+    (tmp_path / "state" / "88.json").write_text('{"text": {"target": "/t.txt", "done": 5}}', encoding="utf-8")
+    assert store.load("88").text.since == ""  # saved before time periods existed: every run began at the start
+
+
+def test_a_damaged_start_of_a_part_covers_nothing(tmp_path):
+    store = StateStore(tmp_path / "state")
+    (tmp_path / "state").mkdir()
+    damaged = '{"text": {"target": "/t.txt", "done": 5, "since": 12}}'
+    (tmp_path / "state" / "99.json").write_text(damaged, encoding="utf-8")
+    assert not store.load("99").text.covers_from(datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+
+JAN_3 = datetime(2026, 1, 3, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    ("since", "wanted", "covered"),
+    [
+        ("", None, True),  # began at the first message: covers anything
+        ("", JAN_3, True),
+        (JAN_3.isoformat(), JAN_3, True),  # the same start
+        (JAN_3.isoformat(), JAN_3 + timedelta(days=2), True),  # a later start is inside
+        (JAN_3.isoformat(), JAN_3 - timedelta(seconds=1), False),  # an earlier start is not
+        (JAN_3.isoformat(), None, False),  # the first message is earlier than any date
+        ("not a moment", JAN_3, False),
+        ("2026-01-03T00:00:00", JAN_3, False),  # no time zone to compare with
+    ],
+)
+def test_a_part_knows_whether_what_it_saved_reaches_back_far_enough(since, wanted, covered):
+    assert PartState("/t.txt", 5, since).covers_from(wanted) is covered
+
+
+def test_a_period_that_ends_before_it_starts_cannot_be_run():
+    start, end = datetime(2026, 1, 5, tzinfo=timezone.utc), datetime(2026, 1, 3, tzinfo=timezone.utc)
+    base = {"channel": "news", "mode": SaveMode.TEXT, "text_path": Path("/tmp/messages.txt")}
+    assert "ends before it starts" in ArchiveSettings(**base, since=start, until=end).problem()
+    assert "ends before it starts" in ArchiveSettings(**base, since=start, until=start).problem()
+    assert ArchiveSettings(**base, since=end, until=start).problem() is None
+    assert ArchiveSettings(**base, since=start).problem() is None
+    assert ArchiveSettings(**base, until=end).problem() is None
+

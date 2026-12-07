@@ -89,3 +89,21 @@ def test_the_history_limit_is_kept_in_its_range():
     assert AppConfig().history_keep == DEFAULT_HISTORY_LIMIT
     assert AppConfig(history_limit=-5).history_keep == MIN_HISTORY_LIMIT
     assert AppConfig(history_limit=10**9).history_keep == MAX_HISTORY_LIMIT
+
+
+def test_the_time_period_of_a_telegram_archive_is_saved_and_starts_as_all_time():
+    fresh = AppConfig()
+    assert (fresh.telegram_period, fresh.telegram_period_from, fresh.telegram_period_to) == ("all", "", "")
+    AppConfig(telegram_period="custom", telegram_period_from="2026-01-01", telegram_period_to="2026-01-31").save()
+    loaded = AppConfig.load()
+    assert (loaded.telegram_period, loaded.telegram_period_from, loaded.telegram_period_to) == (
+        "custom", "2026-01-01", "2026-01-31",
+    )
+
+
+def test_a_time_period_of_the_wrong_kind_in_the_file_falls_back_to_its_default():
+    config_file().parent.mkdir(parents=True)
+    config_file().write_text(json.dumps({"telegram_period": 7, "telegram_period_from": None, "output_dir": "/x"}))
+    loaded = AppConfig.load()
+    assert loaded.telegram_period == "all" and loaded.telegram_period_from == "" and loaded.output_dir == "/x"
+

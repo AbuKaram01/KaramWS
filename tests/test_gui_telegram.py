@@ -5,6 +5,8 @@
 
 import itertools
 import time
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as day_time
 
 import pytest
 
@@ -17,6 +19,7 @@ from karamws import APP_ID  # noqa: E402
 from karamws.config import AppConfig, update_saved_config  # noqa: E402
 from karamws.core.history import new_entry  # noqa: E402
 from karamws.gui.application import Application  # noqa: E402
+from karamws.gui.date_row import DateRow  # noqa: E402
 from karamws.gui.tabs.base import Host  # noqa: E402
 from karamws.gui.tabs.telegram_tab import TelegramTab  # noqa: E402
 from karamws.gui.telegram_login import TelegramLoginDialog  # noqa: E402
@@ -24,6 +27,7 @@ from karamws.gui.telegram_results import TelegramResults  # noqa: E402
 from karamws.gui.window import ARTICLES_TAB, TELEGRAM_TAB, MainWindow  # noqa: E402
 from karamws.telegram import ArchiveEvent, ArchiveStats, EventKind, SaveMode  # noqa: E402
 from karamws.telegram.client import session_files  # noqa: E402
+from karamws.telegram.period import CHOICES  # noqa: E402
 from karamws.telegram.credentials import (  # noqa: E402
     Credentials,
     credentials_file,
@@ -198,6 +202,127 @@ def test_the_folder_of_the_archives_is_remembered(make_tab, tmp_path):
     assert AppConfig.load().telegram_output_dir == str(tmp_path)
     again, _recorder = make_tab()
     assert again._output_dir == tmp_path
+
+
+# --- the time period ---
+
+CUSTOM_INDEX = [choice.key for choice in CHOICES].index("custom")
+WEEK_INDEX = [choice.key for choice in CHOICES].index("week")
+
+
+def local_midnight(day):
+    """What the tab means by the start of a day: midnight on the clock of this computer, in UTC."""
+    return datetime.combine(day, day_time.min).astimezone(timezone.utc)
+
+
+def test_the_time_period_starts_as_all_time_and_the_two_days_are_not_shown(make_tab):
+    tab, _recorder = make_tab()
+    assert tab._period.get_selected() == 0 and tab._period.get_selected_item().get_string() == "All time"
+    assert not tab._first_day.get_visible() and not tab._last_day.get_visible()
+    assert tab._build_settings() is None  # nothing typed yet, but only the channel is missing...
+    tab._channel.set_text("news_channel")
+    settings = tab._build_settings()
+    assert settings.since is None and settings.until is None  # ...and all time puts no limit on the archive
+
+
+def test_a_custom_range_shows_the_two_days_and_the_choices_are_remembered(make_tab):
+    tab, _recorder = make_tab()
+    tab._period.set_selected(CUSTOM_INDEX)
+    assert tab._first_day.get_visible() and tab._last_day.get_visible()
+    assert AppConfig.load().telegram_period == "custom"
+    tab._first_day.set_date(date(2026, 1, 3))
+    tab._last_day.set_date(date(2026, 1, 9))
+    tab._on_days_changed(date(2026, 1, 9))  # what picking a day in the calendar does
+    saved = AppConfig.load()
+    assert (saved.telegram_period_from, saved.telegram_period_to) == ("2026-01-03", "2026-01-09")
+
+    again, _recorder = make_tab()
+    assert again._selected_period() == "custom" and again._first_day.get_visible()
+    assert (again._first_day.date, again._last_day.date) == (date(2026, 1, 3), date(2026, 1, 9))
+
+
+def test_the_two_days_of_a_new_custom_range_are_the_last_week(make_tab):
+    tab, _recorder = make_tab()
+    assert tab._last_day.date == date.today() and tab._first_day.date == date.today() - timedelta(days=7)
+
+
+def test_a_saved_period_that_means_nothing_falls_back_to_all_time_and_to_the_default_days(make_tab):
+    update_saved_config(telegram_period="fortnight", telegram_period_from="soon", telegram_period_to="")
+    tab, _recorder = make_tab()
+    assert tab._selected_period() == "all" and tab._last_day.date == date.today()
+
+
+def test_a_custom_range_is_given_to_the_archiver_as_whole_days(make_tab):
+    tab, _recorder = make_tab()
+    tab._channel.set_text("news_channel")
+    tab._period.set_selected(CUSTOM_INDEX)
+    tab._first_day.set_date(date(2026, 1, 3))
+    tab._last_day.set_date(date(2026, 1, 5))
+    settings = tab._build_settings()
+    assert settings.since == local_midnight(date(2026, 1, 3))
+    assert settings.until == local_midnight(date(2026, 1, 6))  # the whole of the 5th is in
+
+
+def test_a_last_period_counts_back_from_the_moment_the_run_starts(make_tab):
+    tab, _recorder = make_tab()
+    tab._channel.set_text("news_channel")
+    tab._period.set_selected(WEEK_INDEX)
+    assert not tab._first_day.get_visible()
+    before = datetime.now(timezone.utc)
+    settings = tab._build_settings()
+    after = datetime.now(timezone.utc)
+    assert before - timedelta(days=7) <= settings.since <= after - timedelta(days=7) and settings.until is None
+
+
+def test_a_custom_range_that_ends_before_it_starts_is_explained_and_not_run(make_tab):
+    sign_in_for_real()
+    tab, recorder = make_tab()
+    tab._channel.set_text("news_channel")
+    tab._period.set_selected(CUSTOM_INDEX)
+    tab._first_day.set_date(date(2026, 1, 9))
+    tab._last_day.set_date(date(2026, 1, 3))
+    tab._action_button.emit("clicked")
+    assert recorder.toasts[-1] == "The time period ends before it starts." and not tab.running
+
+
+def test_a_run_saves_only_the_messages_of_the_chosen_days(make_tab, tmp_path):
+    # Midday and the evening of the days around the range, so that the result is the same in every time zone.
+    messages = [
+        FakeMessage(id=1, text="too early", date=datetime(2026, 1, 8, 12, tzinfo=timezone.utc)),
+        FakeMessage(id=2, text="inside", date=datetime(2026, 1, 10, 20, tzinfo=timezone.utc)),
+        FakeMessage(id=3, text="too late", date=datetime(2026, 1, 13, 12, tzinfo=timezone.utc)),
+    ]
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages)
+    tab._period.set_selected(CUSTOM_INDEX)
+    tab._first_day.set_date(date(2026, 1, 10))
+    tab._last_day.set_date(date(2026, 1, 11))
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    written = (tmp_path / "news_channel" / "messages.txt").read_text(encoding="utf-8")
+    assert "inside" in written and "too early" not in written and "too late" not in written
+    assert tab._results.stats.messages == 1
+
+
+# --- the date row ---
+
+def test_a_date_row_shows_its_day_and_tells_when_the_user_picks_another():
+    picked = []
+    row = DateRow("From", date(2026, 1, 3), picked.append)
+    assert row.date == date(2026, 1, 3) and row._button.get_label() == "2026-01-03"
+    row._calendar.select_day(GLib.DateTime.new_local(2026, 1, 9, 0, 0, 0))
+    row._calendar.emit("day-selected")  # what a click on a day in the calendar does
+    assert row.date == date(2026, 1, 9) and row._button.get_label() == "2026-01-09" and picked == [date(2026, 1, 9)]
+    row._calendar.emit("day-selected")  # the same day again (moving through the months does this): nothing new
+    assert picked == [date(2026, 1, 9)]
+
+
+def test_setting_the_day_of_a_date_row_moves_the_calendar_and_is_not_a_choice_of_the_user():
+    picked = []
+    row = DateRow("To", date(2026, 1, 3), picked.append)
+    row.set_date(date(2026, 2, 14))
+    chosen = row._calendar.get_date()
+    assert (chosen.get_year(), chosen.get_month(), chosen.get_day_of_month()) == (2026, 2, 14)
+    assert row.date == date(2026, 2, 14) and row._button.get_label() == "2026-02-14" and picked == []
 
 
 # --- a run, from the button to the files ---
@@ -529,7 +654,7 @@ def test_the_main_menu_is_still_the_same_for_both_tabs(make_window):
     _app, window = make_window()
     header = next(walk(window, Adw.HeaderBar))
     assert isinstance(header.get_title_widget(), Adw.ViewSwitcherTitle)
-    menu_buttons = list(walk(window, Gtk.MenuButton))
+    menu_buttons = list(walk(header, Gtk.MenuButton))  # the header's, not the date pickers inside the tab
     assert len(menu_buttons) == 1 and menu_buttons[0].get_menu_model().get_n_items() == 5
 
 
