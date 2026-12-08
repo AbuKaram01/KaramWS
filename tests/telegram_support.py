@@ -58,6 +58,7 @@ class FakeMessage:
     views: int | None = None
     reactions: object = None
     date: datetime.datetime = DATE
+    raw_text: str = ""  # the text without the marks of bold, links and so on; Telethon has it, empty here means none
 
 
 class FakeClient:

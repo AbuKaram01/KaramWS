@@ -30,7 +30,10 @@ class ArchiveSettings:
     text_path: Path | None = None  # the file the messages are written to (when the mode saves text)
     files_dir: Path | None = None  # the folder the attachments go to (when the mode saves files)
     extensions: frozenset[str] = frozenset()  # lower case, without the dot; empty means every kind of file
-    name_contains: str = ""  # only attachments whose name has this in it (lower case); empty means all
+    # Words and phrases as typed. A message's text is saved only when it has one of ``text_words`` in it, and a file
+    # (not a photo) only when its name has one of ``name_words``; empty means no limit. See ``words``.
+    text_words: tuple[str, ...] = ()
+    name_words: tuple[str, ...] = ()
     resume: bool = True  # continue from where the last run of this channel stopped
     # The period to save, as two moments with a time zone: messages sent from ``since`` (included) until ``until``
     # (not included). None on a side means no limit on that side.

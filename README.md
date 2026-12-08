@@ -38,7 +38,10 @@ in **Preferences**.
 
 Each channel gets its own folder, `<folder>/<channel>/`, with `messages.txt` (every message with its views, reactions,
 date and link) and `files/`. You can limit the files to some types, which you tick in a list (documents, images, video, audio, archives, programs;
-with a search, and a box to add a type that is not in it, such as `djvu`), or to names that contain a word.
+with a search, and a box to add a type that is not in it, such as `djvu`), or to names that have one of some words.
+The texts can be limited too: only the messages whose text has one of the words or phrases you type (separated by
+commas) are written to `messages.txt`. The case of letters, the marks over Arabic letters and the shape of the alef
+do not matter. The words of the texts do not decide which files are downloaded: files have their own filter.
 
 The **time period** limits both the text and the files: all time, the last 24 hours, 7, 30 or 90 days or the last year,
 or a custom range of days (counted on your computer's clock, the last day included). KaramWS starts at the first message
@@ -48,9 +51,9 @@ of the period and stops at its end, it does not read the whole channel. The date
   is left. Nothing is written twice and no file is lost; a file only has its real name once it is downloaded completely.
 - It remembers where in time what it saved begins. A later period that starts after that, or the same one, goes on
   from where it stopped; one that starts **earlier** saves the text again from the new start (the files already in the
-  folder are not downloaded again), and the program says so. The filter of the files (their types and name words) is
-  remembered the same way: asking for **more** types than last time looks at the older messages again for the new
-  ones, asking for the same or fewer just goes on.
+  folder are not downloaded again), and the program says so. The filters are remembered the same way (the types and
+  name words of the files, the words of the texts): asking for **more** than last time looks at the older messages
+  again (the text is written again with the new words), asking for the same or less just goes on.
 - Two different files with the same name are both kept; the same file is never downloaded again.
 - When Telegram asks it to slow down, it waits and goes on.
 - The session (what keeps you signed in) is a file only you can read, in the program's data folder. It gives access to

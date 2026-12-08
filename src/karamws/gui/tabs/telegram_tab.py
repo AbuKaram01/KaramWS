@@ -19,6 +19,7 @@ from ...telegram.credentials import Credentials, load_credentials
 from ...telegram.layout import output_paths
 from ...telegram.formats import TypeSelection, join_types, split_types
 from ...telegram.period import CHOICES, CUSTOM, known_key, parse_day, period_bounds
+from ...telegram.words import read_words
 from ...telegram.problems import describe_error
 from ...telegram.runner import AsyncThread
 from ..date_row import DateRow
@@ -83,10 +84,13 @@ class TelegramTab(Adw.Bin):
             TypeSelection(split_types(config.telegram_file_types), split_types(config.telegram_extra_types)),
             self._on_types_changed,
         )
-        self._name = Adw.EntryRow(title="File name contains")
+        self._name = Adw.EntryRow(title="File name has one of these words (separated by commas)")
         self._filters = Adw.ExpanderRow(title="Only some files", subtitle="Optional")
         self._filters.add_row(self._file_types)
         self._filters.add_row(self._name)
+        self._words = Adw.EntryRow(title="Text has one of these words or phrases (separated by commas)")
+        self._text_filters = Adw.ExpanderRow(title="Only some texts", subtitle="Optional")
+        self._text_filters.add_row(self._words)
         self._resume = Adw.SwitchRow(
             title="Continue from where it stopped", subtitle="Skip what an earlier run already saved", active=True,
         )
@@ -97,7 +101,8 @@ class TelegramTab(Adw.Bin):
         self._form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self._form.append(_group(self._account_row))
         self._form.append(_group(
-            self._mode, self._channel, self._period, self._first_day, self._last_day, self._filters, self._resume,
+            self._mode, self._channel, self._period, self._first_day, self._last_day, self._text_filters, self._filters,
+            self._resume,
         ))
         self._form.append(_group(self._folder))
 
@@ -219,6 +224,7 @@ class TelegramTab(Adw.Bin):
     def _on_mode_changed(self, *_args) -> None:
         mode = self._selected_mode()
         self._filters.set_visible(mode.saves_files)
+        self._text_filters.set_visible(mode.saves_text)
         update_saved_config(telegram_mode=mode.value)
 
     def _selected_period(self) -> str:
@@ -283,7 +289,8 @@ class TelegramTab(Adw.Bin):
             text_path=text_path,
             files_dir=files_dir,
             extensions=self._file_types.selected if mode.saves_files else frozenset(),
-            name_contains=self._name.get_text().strip().lower() if mode.saves_files else "",
+            name_words=read_words(self._name.get_text()) if mode.saves_files else (),
+            text_words=read_words(self._words.get_text()) if mode.saves_text else (),
             resume=self._resume.get_active(),
             since=since,
             until=until,

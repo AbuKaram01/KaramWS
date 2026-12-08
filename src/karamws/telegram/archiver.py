@@ -19,9 +19,9 @@ the period instead of reading the channel from its beginning, and ends at the fi
 remembers when its messages begin: a later run goes on from where it stopped when that reaches back as far as the
 period asks, and starts the part over when it does not.
 
-The same goes for the filter of the files (their types and name words): files that did not pass it were counted as
-dealt with, so a run that asks for more than the last one did has to look at them again. One that asks for the same
-or for less simply goes on.
+The same goes for the filters (the types and name words of the files, the words of the texts): what did not pass a
+filter was counted as dealt with, so a run that asks for more than the last one did has to look at it again. One that
+asks for the same or for less simply goes on.
 """
 
 import asyncio
@@ -39,6 +39,7 @@ from .models import ArchiveEvent, ArchiveResult, ArchiveSettings, ArchiveStats, 
 from .naming import attachment_name, with_message_id
 from .problems import TelegramProblem, describe_error
 from .state import FROM_THE_BEGINNING, ChannelState, Frontier, PartFilter, PartState, StateStore
+from .words import folded, matches
 
 MAX_CONCURRENT_DOWNLOADS = 5
 INTER_MESSAGE_DELAY = 0.05  # seconds; keeps a long channel from being asked for too fast
@@ -48,6 +49,25 @@ PROGRESS_EVERY = 10  # messages between two reports of the counts
 FLOOD_RETRIES = 3  # how many times a download waits out Telegram's "slow down" before it gives up
 
 Emit = Callable[[ArchiveEvent], None]
+
+
+# What the user is told when a part that could go on has to start over, by the part and the reason.
+_RESTARTS = {
+    ("text", "period"): (
+        "The time period starts earlier than the text saved before, so the text is saved again from the new start."
+    ),
+    ("text", "filter"): (
+        "The words for the texts let more through than last time, so the text is saved again from the start."
+    ),
+    ("files", "period"): (
+        "The time period starts earlier than the files saved before, so the files are checked again from the new "
+        "start. The ones already in the folder stay."
+    ),
+    ("files", "filter"): (
+        "The filter of the files lets more through than last time, so the files are checked again from the start. "
+        "The ones already in the folder stay."
+    ),
+}
 
 
 def _moment(when: datetime | None) -> str:
@@ -83,6 +103,8 @@ class Archiver:
         self._frontier = Frontier(0)
         self._text = None  # the open text file
         self._text_mark = 0  # messages up to this number are already in the text file
+        self._text_words = folded(settings.text_words)  # as they are compared with the text of a message
+        self._name_words = folded(settings.name_words)  # and with the name of a file
         self._rewrite_text = False  # the period reaches further back than the saved text: write it again
         self._files_mark = 0  # messages up to this number have had their files dealt with
         self._last_id = 0  # the last message handed out in this run
@@ -158,42 +180,31 @@ class Archiver:
         starts = []
         if settings.mode.saves_text:
             target = str(settings.text_path)
+            wanted = self._text_filter()
             keep = settings.resume and state.text.target == target and settings.text_path.is_file()
-            if keep and not state.text.covers_from(settings.since):
+            reason = self._why_start_over("text", state.text, wanted) if keep else None
+            if reason:
                 if state.text.done:
-                    self._notice(
-                        "The time period starts earlier than the text saved before, so the text is saved again "
-                        "from the new start."
-                    )
+                    self._notice(reason)
                 keep = False
                 self._rewrite_text = True
-            if not keep:
-                state.text = PartState(target, 0, since)
+            if keep:
+                state.text.filter = wanted  # the same or narrower: from now on it is what the part was limited to
+            else:
+                state.text = PartState(target, 0, since, wanted)
             self._text_mark = state.text.done
             starts.append(state.text.done)
         if settings.mode.saves_files:
             target = str(settings.files_dir)
             wanted = self._files_filter()
             keep = settings.resume and state.files.target == target and settings.files_dir.is_dir()
-            if keep and state.files.filter is None:
-                state.files.filter = wanted  # saved before filters were remembered: taken as unchanged
-            reason = None
-            if keep and not state.files.covers_from(settings.since):
-                reason = (
-                    "The time period starts earlier than the files saved before, so the files are checked "
-                    "again from the new start. The ones already in the folder stay."
-                )
-            elif keep and not state.files.filter.covers(wanted):
-                reason = (
-                    "The filter of the files lets more through than last time, so the files are checked again "
-                    "from the start. The ones already in the folder stay."
-                )
+            reason = self._why_start_over("files", state.files, wanted) if keep else None
             if reason:
                 if state.files.done:
                     self._notice(reason)
                 keep = False
             if keep:
-                state.files.filter = wanted  # the same or narrower: from now on it is what the part was limited to
+                state.files.filter = wanted
             else:
                 state.files = PartState(target, 0, since, wanted)
                 state.downloaded.clear()
@@ -204,10 +215,22 @@ class Archiver:
         self._last_id = start
         return start
 
+    def _why_start_over(self, which: str, part: PartState, wanted: PartFilter) -> str | None:
+        """For a part that could go on from where it stopped: why it has to start over (what to tell the user), or
+        None when what it saved before covers what is asked now."""
+        if part.filter is None:
+            part.filter = wanted  # saved before filters were remembered: taken as unchanged
+        if not part.covers_from(self._settings.since):
+            return _RESTARTS[which, "period"]
+        if not part.filter.covers(wanted):
+            return _RESTARTS[which, "filter"]
+        return None
+
+    def _text_filter(self) -> PartFilter:
+        return PartFilter(words=frozenset(self._text_words))
+
     def _files_filter(self) -> PartFilter:
-        settings = self._settings
-        words = frozenset([settings.name_contains]) if settings.name_contains else frozenset()
-        return PartFilter(settings.extensions, words)
+        return PartFilter(self._settings.extensions, frozenset(self._name_words))
 
     def _open_outputs(self) -> None:
         settings = self._settings
@@ -287,7 +310,7 @@ class Archiver:
     async def _handle(self, message) -> None:
         self._messages += 1
         settings = self._settings
-        if self._text is not None and message.text and message.id > self._text_mark:
+        if self._text is not None and message.text and message.id > self._text_mark and self._has_the_words(message):
             self._text.write(format_message(message, message_link(self._entity, message.id)))
             self._texts += 1
             if self._texts % TEXT_FLUSH_EVERY == 0:
@@ -305,6 +328,13 @@ class Archiver:
             task.add_done_callback(self._tasks.discard)
         else:
             self._frontier.seen(message.id)
+
+    def _has_the_words(self, message) -> bool:
+        """Whether the text of the message has one of the words asked for (always, when none were)."""
+        if not self._text_words:
+            return True
+        plain = getattr(message, "raw_text", None) or message.text  # without the marks of bold, links and so on
+        return matches(self._text_words, plain)
 
     async def _after_message(self) -> None:
         if self._messages % PROGRESS_EVERY == 0:
@@ -348,7 +378,7 @@ class Archiver:
         lower = name.lower()
         if settings.extensions and not any(lower.endswith(f".{extension}") for extension in settings.extensions):
             return True
-        if is_document and settings.name_contains and settings.name_contains not in lower:
+        if is_document and self._name_words and not matches(self._name_words, name):
             return True
 
         path = self._claim(message.id, name, size)

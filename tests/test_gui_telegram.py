@@ -487,6 +487,61 @@ def test_a_run_saves_only_the_files_of_the_chosen_types(make_tab, tmp_path):
     assert sorted(path.name for path in (tmp_path / "news_channel" / "files").iterdir()) == ["book.epub", "report.pdf"]
 
 
+# --- the words ---
+
+def test_the_words_of_the_text_are_asked_for_when_texts_are_saved_and_the_file_filters_when_files_are(make_tab):
+    tab, _recorder = make_tab()
+    assert tab._text_filters.get_visible() and tab._filters.get_visible()  # text and files
+    tab._mode.set_selected(1)  # text only
+    assert tab._text_filters.get_visible() and not tab._filters.get_visible()
+    tab._mode.set_selected(2)  # files only
+    assert not tab._text_filters.get_visible() and tab._filters.get_visible()
+
+
+def test_the_words_are_typed_in_the_part_of_the_form_for_the_texts(make_tab):
+    tab, _recorder = make_tab()
+    assert tab._text_filters.get_title() == "Only some texts"
+    assert tab._words.get_title().startswith("Text has one of these words")
+    assert tab._name.get_title().startswith("File name has one of these words")
+
+
+def test_what_is_typed_is_read_as_a_list_of_words_and_phrases_for_what_it_limits(make_tab):
+    tab, _recorder = make_tab()
+    tab._channel.set_text("news_channel")
+    tab._words.set_text("sale\u060c free shipping; sale")
+    tab._name.set_text("report, invoice")
+    settings = tab._build_settings()
+    assert settings.text_words == ("sale", "free shipping") and settings.name_words == ("report", "invoice")
+    tab._mode.set_selected(1)  # text only: nothing to say about file names
+    assert tab._build_settings().text_words == ("sale", "free shipping") and tab._build_settings().name_words == ()
+    tab._mode.set_selected(2)  # files only: nothing to say about texts
+    assert tab._build_settings().text_words == () and tab._build_settings().name_words == ("report", "invoice")
+
+
+def test_nothing_typed_means_no_limit(make_tab):
+    tab, _recorder = make_tab()
+    tab._channel.set_text("news_channel")
+    tab._words.set_text(" , ;")
+    settings = tab._build_settings()
+    assert settings.text_words == () and settings.name_words == ()
+
+
+def test_a_run_saves_only_the_texts_with_the_words(make_tab, tmp_path):
+    messages = [
+        FakeMessage(id=1, text="Big SALE today"),
+        FakeMessage(id=2, text="Nothing special"),
+        FakeMessage(id=3, text="the sale ends"),
+    ]
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages)
+    tab._mode.set_selected(1)  # text only
+    tab._words.set_text("sale")
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    written = (tmp_path / "news_channel" / "messages.txt").read_text(encoding="utf-8")
+    assert "Big SALE today" in written and "the sale ends" in written and "Nothing special" not in written
+    assert tab._results.stats.texts == 2
+
+
 # --- a run, from the button to the files ---
 
 def started_tab(make_tab, tmp_path, messages, **client_options):

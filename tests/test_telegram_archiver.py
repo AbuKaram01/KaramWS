@@ -125,7 +125,7 @@ def test_the_name_filter_applies_to_documents_and_never_to_photos(tmp_path):
         FakeMessage(id=2, media=document_media("holiday.pdf")),
         FakeMessage(id=3, media=photo_media()),
     ])
-    archive(tmp_path, client, mode=SaveMode.FILES, name_contains="invoice")
+    archive(tmp_path, client, mode=SaveMode.FILES, name_words=("invoice",))
     assert files_in(tmp_path) == ["invoice-march.pdf", "photo_3.jpg"]
 
 
@@ -364,6 +364,12 @@ def written_numbers(tmp_path):
     return [int(line.split()[1]) for line in text_of(tmp_path).splitlines() if line.startswith("message ")]
 
 
+def written_numbers_of(tmp_path):
+    """The numbers of the messages in the text file, found by their date, which is that of their day in January."""
+    days = [int(line.split("-")[2].split()[0]) for line in text_of(tmp_path).splitlines() if "Date:" in line]
+    return days
+
+
 def saved_state(tmp_path):
     return StateStore(tmp_path / "state").load(str(channel().id))
 
@@ -589,9 +595,9 @@ def test_all_types_after_a_limited_set_starts_over_and_a_limited_set_after_all_t
 
 
 def test_the_words_of_a_file_name_are_a_filter_that_is_remembered_too(tmp_path):
-    fetched(tmp_path, name_contains="report")
+    fetched(tmp_path, name_words=("report",))
     assert files_in(tmp_path) == ["report.pdf"]
-    client, events = fetched(tmp_path, name_contains="invoice")  # a different word is not narrower
+    client, events = fetched(tmp_path, name_words=("invoice",))  # a different word is not narrower
     assert files_in(tmp_path) == ["invoice.pdf", "report.pdf"] and downloaded_names(client) == ["invoice.pdf"]
     assert any(event.kind is EventKind.NOTICE for event in events)
     client, events = fetched(tmp_path)  # no word at all is wider
@@ -599,9 +605,9 @@ def test_the_words_of_a_file_name_are_a_filter_that_is_remembered_too(tmp_path):
 
 
 def test_the_types_and_the_words_are_both_taken_into_account(tmp_path):
-    fetched(tmp_path, extensions=frozenset({"pdf"}), name_contains="report")
-    fetched(tmp_path, extensions=frozenset({"pdf"}), name_contains="report")  # the same: goes on
-    client, events = fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}), name_contains="report")
+    fetched(tmp_path, extensions=frozenset({"pdf"}), name_words=("report",))
+    fetched(tmp_path, extensions=frozenset({"pdf"}), name_words=("report",))  # the same: goes on
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}), name_words=("report",))
     assert any(event.kind is EventKind.NOTICE for event in events)  # more types, though the same word
 
 
@@ -625,3 +631,165 @@ def test_a_filter_that_cannot_be_read_back_makes_the_files_start_over_to_be_sure
     client, events = fetched(tmp_path, extensions=frozenset({"pdf"}))
     assert any(event.kind is EventKind.NOTICE for event in events) and not client.downloaded  # looked, kept
 
+
+# --- Words the text has to have ---
+
+def talk():
+    """Messages about different things, one a day."""
+    texts = ["Big SALE today", "Nothing special", "free shipping on all orders", "sale ends soon", "Good morning"]
+    return [FakeMessage(id=n, text=text, date=at(n)) for n, text in enumerate(texts, start=1)]
+
+
+def said(tmp_path, client=None, **settings):
+    """Run ``talk`` (or another client) once for the text with these settings; the result and the events."""
+    return archive(tmp_path, client or FakeClient(talk()), mode=SaveMode.TEXT, **settings)
+
+
+def test_only_the_texts_with_one_of_the_words_are_saved_whatever_the_case(tmp_path):
+    result, _events = said(tmp_path, text_words=("sale",))
+    assert written_numbers_of(tmp_path) == [1, 4] and result.stats.texts == 2
+    assert result.stats.messages == 5  # all five were looked at, two were written
+    assert "Nothing special" not in text_of(tmp_path)
+
+
+def test_a_text_with_any_of_several_words_is_saved(tmp_path):
+    said(tmp_path, text_words=("sale", "morning"))
+    assert written_numbers_of(tmp_path) == [1, 4, 5]
+
+
+def test_a_phrase_matches_as_a_whole_and_across_line_breaks(tmp_path):
+    messages = [
+        FakeMessage(id=1, text="free shipping today", date=at(1)),
+        FakeMessage(id=2, text="free\n  shipping again", date=at(2)),
+        FakeMessage(id=3, text="free and shipping apart", date=at(3)),
+    ]
+    said(tmp_path, FakeClient(messages), text_words=("Free Shipping",))
+    assert written_numbers_of(tmp_path) == [1, 2]
+
+
+def test_arabic_is_found_whatever_its_marks_and_alef(tmp_path):
+    welcome = ("\u0623\u064e\u0647\u0652\u0644\u064b\u0627 \u0628\u0643\u0645 "
+               "\u0641\u064a \u0627\u0644\u0642\u0646\u0627\u0629")
+    messages = [
+        FakeMessage(id=1, text=welcome, date=at(1)),
+        FakeMessage(id=2, text="\u0645\u0633\u0627\u0621 \u0627\u0644\u062e\u064a\u0631", date=at(2)),
+    ]
+    said(tmp_path, FakeClient(messages), text_words=("\u0627\u0647\u0644\u0627",))
+    assert written_numbers_of(tmp_path) == [1]
+
+
+def test_the_caption_of_a_file_is_a_text_like_any_other(tmp_path):
+    messages = [
+        FakeMessage(id=1, text="the report for sale", media=document_media("a.pdf", size=1), date=at(1)),
+        FakeMessage(id=2, text="holiday photos", media=document_media("b.pdf", size=2), date=at(2)),
+        FakeMessage(id=3, text="", media=document_media("c.pdf", size=3), date=at(3)),  # no text at all
+    ]
+    said(tmp_path, FakeClient(messages), text_words=("sale",))
+    assert written_numbers_of(tmp_path) == [1]
+
+
+def test_the_plain_text_is_compared_not_the_one_with_the_marks_of_bold_and_links(tmp_path):
+    messages = [FakeMessage(id=1, text="**big** [sale](https://x.example)", raw_text="big sale", date=at(1))]
+    said(tmp_path, FakeClient(messages), text_words=("big sale",))
+    assert "**big**" in text_of(tmp_path)  # what is written keeps its marks; what is compared does not have them
+
+
+def test_the_words_of_the_text_do_not_decide_which_files_are_downloaded(tmp_path):
+    messages = [
+        FakeMessage(id=1, text="the sale list", media=document_media("a.pdf", size=1), date=at(1)),
+        FakeMessage(id=2, text="holiday photos", media=document_media("b.pdf", size=2), date=at(2)),
+    ]
+    archive(tmp_path, FakeClient(messages), text_words=("sale",))  # text and files
+    assert written_numbers_of(tmp_path) == [1] and files_in(tmp_path) == ["a.pdf", "b.pdf"]
+
+
+def test_without_words_every_text_is_saved(tmp_path):
+    said(tmp_path)
+    assert written_numbers_of(tmp_path) == [1, 2, 3, 4, 5]
+
+
+def test_a_word_made_of_nothing_but_marks_is_no_limit_at_all(tmp_path):
+    said(tmp_path, text_words=("\u0640\u0640", " "))
+    assert written_numbers_of(tmp_path) == [1, 2, 3, 4, 5]
+
+
+def test_the_words_go_with_the_period(tmp_path):
+    said(tmp_path, text_words=("sale",), since=at(2, 0))
+    assert written_numbers_of(tmp_path) == [4]
+
+
+def test_the_words_of_the_file_names_can_be_several_and_are_compared_like_the_others(tmp_path):
+    fetched(tmp_path, name_words=("REPORT", "song"))
+    assert files_in(tmp_path) == ["report.pdf", "song.mp3"]
+
+
+def test_the_words_of_a_file_name_do_not_apply_to_photos(tmp_path):
+    messages = [
+        FakeMessage(id=1, text="", media=photo_media(), date=at(1)),
+        FakeMessage(id=2, text="", media=document_media("other.pdf", size=2), date=at(2)),
+    ]
+    archive(tmp_path, FakeClient(messages), mode=SaveMode.FILES, name_words=("report",))
+    assert files_in(tmp_path) == ["photo_1.jpg"]
+
+
+def test_the_words_of_the_text_are_remembered_by_the_text_part(tmp_path):
+    said(tmp_path, text_words=("Sale", "sale", "\u0623\u062d\u0645\u062f"))
+    assert saved_state(tmp_path).text.filter.words == frozenset({"sale", "\u0627\u062d\u0645\u062f"})
+
+
+def test_asking_for_the_same_words_goes_on_and_adds_only_what_is_new(tmp_path):
+    said(tmp_path, text_words=("sale",))
+    more = talk() + [FakeMessage(id=6, text="another sale", date=at(6))]
+    result, events = said(tmp_path, FakeClient(more), text_words=("sale",))
+    assert written_numbers_of(tmp_path) == [1, 4, 6] and result.stats.texts == 1
+    assert not any(event.kind is EventKind.NOTICE for event in events)
+
+
+def test_asking_for_fewer_words_goes_on_and_only_the_new_messages_get_the_narrower_words(tmp_path):
+    said(tmp_path, text_words=("sale", "morning"))
+    more = talk() + [FakeMessage(id=6, text="sale morning", date=at(6)), FakeMessage(id=7, text="morning", date=at(7))]
+    result, events = said(tmp_path, FakeClient(more), text_words=("sale",))
+    assert written_numbers_of(tmp_path) == [1, 4, 5, 6] and not any(e.kind is EventKind.NOTICE for e in events)
+    assert saved_state(tmp_path).text.filter.words == frozenset({"sale"})
+
+
+def test_asking_for_more_words_saves_the_text_again_from_the_start_and_says_so(tmp_path):
+    said(tmp_path, text_words=("sale",))
+    result, events = said(tmp_path, text_words=("sale", "morning"))
+    assert written_numbers_of(tmp_path) == [1, 4, 5]  # the file is what the new words ask for, nothing twice
+    assert any(event.kind is EventKind.NOTICE and "words" in event.title for event in events)
+
+
+def test_other_words_are_not_fewer_words_and_no_words_at_all_is_more(tmp_path):
+    said(tmp_path, text_words=("sale",))
+    said(tmp_path, text_words=("morning",))
+    assert written_numbers_of(tmp_path) == [5]
+    said(tmp_path)
+    assert written_numbers_of(tmp_path) == [1, 2, 3, 4, 5]
+
+
+def test_words_asked_after_all_the_texts_go_on_without_starting_over(tmp_path):
+    said(tmp_path)
+    result, events = said(tmp_path, text_words=("sale",))
+    assert written_numbers_of(tmp_path) == [1, 2, 3, 4, 5] and result.stats.texts == 0  # what was saved stays
+    assert not any(event.kind is EventKind.NOTICE for event in events)
+
+
+def test_a_text_saved_before_words_were_remembered_is_taken_as_unchanged(tmp_path):
+    said(tmp_path)
+    store = StateStore(tmp_path / "state")
+    state = store.load(str(channel().id))
+    state.text.filter = None  # what a version without this memory would have left
+    store.save(str(channel().id), state)
+    result, events = said(tmp_path)
+    assert not any(event.kind is EventKind.NOTICE for event in events)
+    assert saved_state(tmp_path).text.filter.words == frozenset()
+
+
+def test_the_words_and_the_period_go_together_and_a_later_run_adds_what_came_after(tmp_path):
+    said(tmp_path, text_words=("sale", "free"), since=at(2, 0))
+    assert written_numbers_of(tmp_path) == [3, 4]  # 1 has the word but is before the period; 5 is after no word
+    more = talk() + [FakeMessage(id=6, text="a free gift", date=at(6))]
+    result, events = said(tmp_path, FakeClient(more), text_words=("sale", "free"), since=at(2, 0))
+    assert written_numbers_of(tmp_path) == [3, 4, 6] and result.stats.texts == 1
+    assert not any(event.kind is EventKind.NOTICE for event in events)
