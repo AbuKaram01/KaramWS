@@ -4,6 +4,7 @@
 """The small parts of the Telegram archiver: channel names, message text, file names, progress and error words."""
 
 import asyncio
+import json
 import socket
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,7 +17,7 @@ from karamws.telegram.formatting import SEPARATOR_LINE, format_message, human_si
 from karamws.telegram.models import ArchiveSettings, SaveMode
 from karamws.telegram.naming import attachment_name, clean_file_name, parse_extensions, with_message_id
 from karamws.telegram.problems import TelegramProblem, describe_error
-from karamws.telegram.state import ChannelState, Frontier, PartState, StateStore
+from karamws.telegram.state import ChannelState, Frontier, PartFilter, PartState, StateStore
 from telegram_support import FakeMessage, channel, document_media, reactions
 
 # --- channel names ---
@@ -269,4 +270,43 @@ def test_a_period_that_ends_before_it_starts_cannot_be_run():
     assert ArchiveSettings(**base, since=end, until=start).problem() is None
     assert ArchiveSettings(**base, since=start).problem() is None
     assert ArchiveSettings(**base, until=end).problem() is None
+
+
+def test_what_a_part_was_limited_to_is_remembered_and_an_old_state_file_has_no_filter(tmp_path):
+    store = StateStore(tmp_path / "state")
+    limited = PartFilter(frozenset({"pdf", "mp4"}), frozenset({"report"}))
+    store.save("77", ChannelState(PartState("/t.txt", 4), PartState("/files", 3, "", limited)))
+    loaded = store.load("77")
+    assert loaded.files.filter == limited and loaded.text.filter is None
+    (tmp_path / "state" / "88.json").write_text('{"files": {"target": "/f", "done": 5}}', encoding="utf-8")
+    assert store.load("88").files.filter is None  # saved before filters were remembered
+
+
+@pytest.mark.parametrize(
+    "damaged", ["pdf", 5, [], {"types": "pdf", "words": []}, {"types": ["pdf"]}, {"types": [1], "words": []}],
+)
+def test_a_filter_that_cannot_be_read_covers_nothing(tmp_path, damaged):
+    store = StateStore(tmp_path / "state")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "99.json").write_text(json.dumps({"files": {"target": "/f", "done": 5, "filter": damaged}}))
+    for wanted in (PartFilter(), PartFilter(frozenset({"pdf"}))):
+        assert not store.load("99").files.filter.covers(wanted)
+
+
+@pytest.mark.parametrize(
+    ("have", "wanted", "covered"),
+    [
+        (PartFilter(), PartFilter(), True),  # no limit covers no limit
+        (PartFilter(), PartFilter(frozenset({"pdf"})), True),  # no limit covers any limit
+        (PartFilter(frozenset({"pdf"})), PartFilter(), False),  # a limit does not cover no limit
+        (PartFilter(frozenset({"pdf"})), PartFilter(frozenset({"pdf"})), True),
+        (PartFilter(frozenset({"pdf", "mp4"})), PartFilter(frozenset({"mp4"})), True),  # fewer types
+        (PartFilter(frozenset({"pdf"})), PartFilter(frozenset({"pdf", "mp4"})), False),  # more types
+        (PartFilter(frozenset({"pdf"})), PartFilter(frozenset({"mp4"})), False),  # other types
+        (PartFilter(words=frozenset({"report"})), PartFilter(frozenset({"pdf"}), frozenset({"report"})), True),
+        (PartFilter(frozenset({"pdf"}), frozenset({"report"})), PartFilter(frozenset({"pdf"})), False),  # lost the word
+    ],
+)
+def test_a_filter_covers_another_when_it_let_through_everything_the_other_would(have, wanted, covered):
+    assert have.covers(wanted) is covered
 

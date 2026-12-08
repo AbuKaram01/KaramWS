@@ -47,7 +47,9 @@ of the period and stops at its end, it does not read the whole channel. The date
   is left. Nothing is written twice and no file is lost; a file only has its real name once it is downloaded completely.
 - It remembers where in time what it saved begins. A later period that starts after that, or the same one, goes on
   from where it stopped; one that starts **earlier** saves the text again from the new start (the files already in the
-  folder are not downloaded again), and the program says so.
+  folder are not downloaded again), and the program says so. The filter of the files (their types and name words) is
+  remembered the same way: asking for **more** types than last time looks at the older messages again for the new
+  ones, asking for the same or fewer just goes on.
 - Two different files with the same name are both kept; the same file is never downloaded again.
 - When Telegram asks it to slow down, it waits and goes on.
 - The session (what keeps you signed in) is a file only you can read, in the program's data folder. It gives access to

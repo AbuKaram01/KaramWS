@@ -4,6 +4,7 @@
 """The channel archiver, run against a fake Telegram: what it writes, what it skips, and how it goes on after a stop."""
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -528,4 +529,99 @@ def test_a_period_goes_with_a_stop_and_a_continue(tmp_path):
     assert second.outcome is Outcome.DONE
     assert written_numbers(tmp_path) == [3, 4, 5, 6, 7, 8]
     assert files_in(tmp_path) == [f"file{n}.pdf" for n in (3, 4, 5, 6, 7, 8)]
+
+
+# --- Changing the filter of the files between two runs ---
+
+def mixed_files():
+    return [
+        FakeMessage(id=1, text="a", media=document_media("report.pdf", size=1)),
+        FakeMessage(id=2, text="b", media=document_media("holiday.mp4", size=2)),
+        FakeMessage(id=3, text="c", media=document_media("invoice.pdf", size=3)),
+        FakeMessage(id=4, text="d", media=document_media("song.mp3", size=4)),
+    ]
+
+
+def fetched(tmp_path, **settings):
+    """Run the files of ``mixed_files`` once with these settings; the client and the events."""
+    client = FakeClient(mixed_files())
+    _result, events = archive(tmp_path, client, mode=SaveMode.FILES, **settings)
+    return client, events
+
+
+def downloaded_names(client):
+    return [path.name.removesuffix(".part") for path in client.downloaded]
+
+
+def test_asking_for_more_types_than_last_time_downloads_the_older_files_of_the_new_types(tmp_path):
+    fetched(tmp_path, extensions=frozenset({"pdf"}))
+    assert files_in(tmp_path) == ["invoice.pdf", "report.pdf"]
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}))
+    assert files_in(tmp_path) == ["holiday.mp4", "invoice.pdf", "report.pdf"]
+    assert downloaded_names(client) == ["holiday.mp4"]  # only the new one; the two pdf files were already there
+    assert any(event.kind is EventKind.NOTICE and "lets more through" in event.title for event in events)
+
+
+def test_asking_for_the_same_types_or_for_less_just_goes_on(tmp_path):
+    fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}))
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}))
+    assert client.served == [] or min(client.served) > 4  # nothing of the channel is looked at again
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf"}))
+    assert not any(event.kind is EventKind.NOTICE for event in events)
+    assert saved_state(tmp_path).files.filter.types == frozenset({"pdf"})
+
+
+def test_going_back_to_more_types_after_asking_for_fewer_starts_over_again(tmp_path):
+    fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}))
+    fetched(tmp_path, extensions=frozenset({"pdf"}))  # narrower: goes on, and from now on only pdf is covered
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}))
+    assert any(event.kind is EventKind.NOTICE for event in events)
+    assert client.served and min(client.served) == 1  # looked at the channel from its start again
+
+
+def test_all_types_after_a_limited_set_starts_over_and_a_limited_set_after_all_types_goes_on(tmp_path):
+    fetched(tmp_path, extensions=frozenset({"mp3"}))
+    client, _events = fetched(tmp_path)  # every type
+    names = ["holiday.mp4", "invoice.pdf", "report.pdf", "song.mp3"]
+    assert files_in(tmp_path) == names and len(client.downloaded) == 3
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf"}))
+    assert not any(event.kind is EventKind.NOTICE for event in events)
+
+
+def test_the_words_of_a_file_name_are_a_filter_that_is_remembered_too(tmp_path):
+    fetched(tmp_path, name_contains="report")
+    assert files_in(tmp_path) == ["report.pdf"]
+    client, events = fetched(tmp_path, name_contains="invoice")  # a different word is not narrower
+    assert files_in(tmp_path) == ["invoice.pdf", "report.pdf"] and downloaded_names(client) == ["invoice.pdf"]
+    assert any(event.kind is EventKind.NOTICE for event in events)
+    client, events = fetched(tmp_path)  # no word at all is wider
+    assert len(files_in(tmp_path)) == 4 and any(event.kind is EventKind.NOTICE for event in events)
+
+
+def test_the_types_and_the_words_are_both_taken_into_account(tmp_path):
+    fetched(tmp_path, extensions=frozenset({"pdf"}), name_contains="report")
+    fetched(tmp_path, extensions=frozenset({"pdf"}), name_contains="report")  # the same: goes on
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf", "mp4"}), name_contains="report")
+    assert any(event.kind is EventKind.NOTICE for event in events)  # more types, though the same word
+
+
+def test_a_state_saved_before_filters_were_remembered_is_taken_as_unchanged(tmp_path):
+    fetched(tmp_path, extensions=frozenset({"pdf"}))
+    store = StateStore(tmp_path / "state")
+    state = store.load(str(channel().id))
+    state.files.filter = None  # what a version without this memory would have left
+    store.save(str(channel().id), state)
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf"}))
+    assert not any(event.kind is EventKind.NOTICE for event in events)
+    assert saved_state(tmp_path).files.filter.types == frozenset({"pdf"})  # remembered from now on
+
+
+def test_a_filter_that_cannot_be_read_back_makes_the_files_start_over_to_be_sure(tmp_path):
+    fetched(tmp_path, extensions=frozenset({"pdf"}))
+    state_file = next((tmp_path / "state").glob("*.json"))
+    damaged = json.loads(state_file.read_text(encoding="utf-8"))
+    damaged["files"]["filter"] = "pdf"
+    state_file.write_text(json.dumps(damaged), encoding="utf-8")
+    client, events = fetched(tmp_path, extensions=frozenset({"pdf"}))
+    assert any(event.kind is EventKind.NOTICE for event in events) and not client.downloaded  # looked, kept
 

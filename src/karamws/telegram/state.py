@@ -10,8 +10,9 @@ between runs (only text first, then text and files):
 * the files part: which folder the files go to, the highest message number up to which every file has been dealt
   with, and which message each downloaded file belongs to.
 
-Each part also remembers where in time what it saved begins, so that a later run knows whether a time period it is
-asked for is already covered, can simply be continued, or needs the part to start over (see ``covers_from``).
+Each part also remembers where in time what it saved begins, and what it was limited to (the file types and words
+of its filter), so that a later run knows whether what it is asked for is already covered and can simply be
+continued, or needs the part to start over (see ``covers_from`` and ``PartFilter.covers``).
 """
 
 import json
@@ -25,11 +26,34 @@ from pathlib import Path
 FROM_THE_BEGINNING = ""
 
 
+@dataclass(frozen=True)
+class PartFilter:
+    """What a part was limited to: the file types and the words a message or file name had to have. An empty set
+    means no limit of that kind."""
+
+    types: frozenset[str] = frozenset()
+    words: frozenset[str] = frozenset()
+
+    def covers(self, wanted: "PartFilter") -> bool:
+        """Whether everything ``wanted`` would let through, this filter let through as well."""
+        return _lets_through(self.types, wanted.types) and _lets_through(self.words, wanted.words)
+
+
+def _lets_through(have: frozenset[str], wanted: frozenset[str]) -> bool:
+    """Whether a limit of ``have`` (empty: none) lets through at least what a limit of ``wanted`` does."""
+    return not have or (bool(wanted) and wanted <= have)
+
+
+# What a filter that cannot be read is taken as: it covers nothing, so the part starts over to be sure.
+DAMAGED_FILTER = PartFilter(frozenset({"?"}), frozenset({"?"}))
+
+
 @dataclass
 class PartState:
     target: str = ""  # the file (text) or the folder (files) this part has been writing to
     done: int = 0  # every message up to this number is finished for this part
     since: str = FROM_THE_BEGINNING  # when the messages this part saved begin: an ISO moment, or from the beginning
+    filter: PartFilter | None = None  # what it was limited to; None: saved by a version that did not remember it
 
     def covers_from(self, wanted: datetime | None) -> bool:
         """Whether what this part saved already reaches back as far as ``wanted`` (None: the first message)."""
@@ -94,7 +118,21 @@ class StateStore:
 
 
 def _saved(part: PartState) -> dict:
-    return {"target": part.target, "done": part.done, "since": part.since}
+    saved = {"target": part.target, "done": part.done, "since": part.since}
+    if part.filter is not None:
+        saved["filter"] = {"types": sorted(part.filter.types), "words": sorted(part.filter.words)}
+    return saved
+
+
+def _filter(data) -> PartFilter | None:
+    if data is None:
+        return None  # not recorded: the part was saved before filters were remembered
+    if not isinstance(data, dict):
+        return DAMAGED_FILTER
+    types, words = data.get("types"), data.get("words")
+    if not all(isinstance(group, list) and all(isinstance(item, str) for item in group) for group in (types, words)):
+        return DAMAGED_FILTER
+    return PartFilter(frozenset(types), frozenset(words))
 
 
 def _part(data) -> PartState:
@@ -106,6 +144,7 @@ def _part(data) -> PartState:
         target=target if isinstance(target, str) else "",
         done=done if isinstance(done, int) and not isinstance(done, bool) and done >= 0 else 0,
         since=since if isinstance(since, str) else "unknown",  # damaged: covers nothing, so the part starts over
+        filter=_filter(data.get("filter")),
     )
 
 

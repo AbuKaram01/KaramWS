@@ -18,6 +18,10 @@ A time period (``since`` and ``until`` of the settings) limits what is saved. Th
 the period instead of reading the channel from its beginning, and ends at the first message after it. A saved part
 remembers when its messages begin: a later run goes on from where it stopped when that reaches back as far as the
 period asks, and starts the part over when it does not.
+
+The same goes for the filter of the files (their types and name words): files that did not pass it were counted as
+dealt with, so a run that asks for more than the last one did has to look at them again. One that asks for the same
+or for less simply goes on.
 """
 
 import asyncio
@@ -34,7 +38,7 @@ from .formatting import format_message, human_size, message_link
 from .models import ArchiveEvent, ArchiveResult, ArchiveSettings, ArchiveStats, EventKind, Outcome
 from .naming import attachment_name, with_message_id
 from .problems import TelegramProblem, describe_error
-from .state import FROM_THE_BEGINNING, ChannelState, Frontier, PartState, StateStore
+from .state import FROM_THE_BEGINNING, ChannelState, Frontier, PartFilter, PartState, StateStore
 
 MAX_CONCURRENT_DOWNLOADS = 5
 INTER_MESSAGE_DELAY = 0.05  # seconds; keeps a long channel from being asked for too fast
@@ -169,16 +173,29 @@ class Archiver:
             starts.append(state.text.done)
         if settings.mode.saves_files:
             target = str(settings.files_dir)
+            wanted = self._files_filter()
             keep = settings.resume and state.files.target == target and settings.files_dir.is_dir()
+            if keep and state.files.filter is None:
+                state.files.filter = wanted  # saved before filters were remembered: taken as unchanged
+            reason = None
             if keep and not state.files.covers_from(settings.since):
+                reason = (
+                    "The time period starts earlier than the files saved before, so the files are checked "
+                    "again from the new start. The ones already in the folder stay."
+                )
+            elif keep and not state.files.filter.covers(wanted):
+                reason = (
+                    "The filter of the files lets more through than last time, so the files are checked again "
+                    "from the start. The ones already in the folder stay."
+                )
+            if reason:
                 if state.files.done:
-                    self._notice(
-                        "The time period starts earlier than the files saved before, so the files are checked "
-                        "again from the new start. The ones already in the folder stay."
-                    )
+                    self._notice(reason)
                 keep = False
-            if not keep:
-                state.files = PartState(target, 0, since)
+            if keep:
+                state.files.filter = wanted  # the same or narrower: from now on it is what the part was limited to
+            else:
+                state.files = PartState(target, 0, since, wanted)
                 state.downloaded.clear()
             self._files_mark = state.files.done
             starts.append(state.files.done)
@@ -186,6 +203,11 @@ class Archiver:
         start = min(starts)
         self._last_id = start
         return start
+
+    def _files_filter(self) -> PartFilter:
+        settings = self._settings
+        words = frozenset([settings.name_contains]) if settings.name_contains else frozenset()
+        return PartFilter(settings.extensions, words)
 
     def _open_outputs(self) -> None:
         settings = self._settings
