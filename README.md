@@ -37,7 +37,8 @@ in **Preferences**.
    both), the time period and the folder, and press **Start**.
 
 Each channel gets its own folder, `<folder>/<channel>/`, with `messages.txt` (every message with its views, reactions,
-date and link) and `files/`. You can limit the files to some types (`pdf, mp4`) or to names that contain a word.
+date and link) and `files/`. You can limit the files to some types, which you tick in a list (documents, images, video, audio, archives, programs;
+with a search, and a box to add a type that is not in it, such as `djvu`), or to names that contain a word.
 
 The **time period** limits both the text and the files: all time, the last 24 hours, 7, 30 or 90 days or the last year,
 or a custom range of days (counted on your computer's clock, the last day included). KaramWS starts at the first message

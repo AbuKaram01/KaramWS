@@ -56,6 +56,9 @@ class AppConfig:
     telegram_period: str = "all"
     telegram_period_from: str = ""
     telegram_period_to: str = ""
+    # The file formats to save (``pdf,mp4``; empty = every kind of file) and the ones the user added to the list.
+    telegram_file_types: str = ""
+    telegram_extra_types: str = ""
 
     @property
     def history_keep(self) -> int:

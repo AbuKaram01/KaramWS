@@ -20,6 +20,7 @@ from karamws.config import AppConfig, update_saved_config  # noqa: E402
 from karamws.core.history import new_entry  # noqa: E402
 from karamws.gui.application import Application  # noqa: E402
 from karamws.gui.date_row import DateRow  # noqa: E402
+from karamws.gui.file_types import FileTypesDialog, FileTypesRow  # noqa: E402
 from karamws.gui.tabs.base import Host  # noqa: E402
 from karamws.gui.tabs.telegram_tab import TelegramTab  # noqa: E402
 from karamws.gui.telegram_login import TelegramLoginDialog  # noqa: E402
@@ -27,6 +28,7 @@ from karamws.gui.telegram_results import TelegramResults  # noqa: E402
 from karamws.gui.window import ARTICLES_TAB, TELEGRAM_TAB, MainWindow  # noqa: E402
 from karamws.telegram import ArchiveEvent, ArchiveStats, EventKind, SaveMode  # noqa: E402
 from karamws.telegram.client import session_files  # noqa: E402
+from karamws.telegram.formats import ALL_FORMATS, GROUPS, TypeSelection  # noqa: E402
 from karamws.telegram.period import CHOICES  # noqa: E402
 from karamws.telegram.credentials import (  # noqa: E402
     Credentials,
@@ -323,6 +325,166 @@ def test_setting_the_day_of_a_date_row_moves_the_calendar_and_is_not_a_choice_of
     chosen = row._calendar.get_date()
     assert (chosen.get_year(), chosen.get_month(), chosen.get_day_of_month()) == (2026, 2, 14)
     assert row.date == date(2026, 2, 14) and row._button.get_label() == "2026-02-14" and picked == []
+
+
+# --- the file types ---
+
+def format_named(label):
+    return next(format_ for format_ in ALL_FORMATS if format_.label == label)
+
+
+def dialog_row(dialog, label):
+    """The row, the box to tick and the format of one line of the list."""
+    return next((row, check, format_) for _group, row, check, format_ in dialog._format_rows if format_.label == label)
+
+
+def test_the_list_has_a_group_for_every_kind_and_a_line_for_every_format_with_nothing_ticked():
+    dialog = FileTypesDialog(TypeSelection(), lambda: None)
+    assert [group.get_title() for group in dialog._groups] == [title for title, _formats in GROUPS]
+    assert len(dialog._format_rows) == len(ALL_FORMATS)
+    assert not any(check.get_active() or check.get_inconsistent() for _g, _r, check, _f in dialog._format_rows)
+    assert not dialog._mine.get_visible()  # nothing of the user's own yet
+    row, _check, _format = dialog_row(dialog, "JPEG (photos)")
+    assert row.get_subtitle() == ".jpg  .jpeg"
+
+
+def test_ticking_formats_chooses_them_all_and_tells_what_changed():
+    told = []
+    selection = TypeSelection()
+    dialog = FileTypesDialog(selection, lambda: told.append(selection.selected))
+    dialog_row(dialog, "PDF")[1].set_active(True)
+    dialog_row(dialog, "JPEG (photos)")[1].set_active(True)
+    assert selection.selected == frozenset({"pdf", "jpg", "jpeg"}) and len(told) == 2
+    dialog_row(dialog, "PDF")[1].set_active(False)
+    assert selection.selected == frozenset({"jpg", "jpeg"}) and told[-1] == frozenset({"jpg", "jpeg"})
+
+
+def test_a_format_with_only_some_extensions_chosen_is_shown_partly_ticked_and_ticking_it_completes_it():
+    selection = TypeSelection({"epub"})
+    dialog = FileTypesDialog(selection, lambda: None)
+    _row, check, format_ = dialog_row(dialog, "E-books")
+    assert check.get_inconsistent() and not selection.is_checked(format_)
+    check.set_active(True)
+    assert selection.is_checked(format_) and not check.get_inconsistent()
+
+
+def test_what_is_already_chosen_is_ticked_when_the_list_opens():
+    dialog = FileTypesDialog(TypeSelection({"pdf", "mp4", "m4v"}), lambda: None)
+    assert dialog_row(dialog, "PDF")[1].get_active() and dialog_row(dialog, "MP4")[1].get_active()
+    assert not dialog_row(dialog, "MKV")[1].get_active()
+
+
+def test_a_type_that_is_not_in_the_list_can_be_typed_and_stays_offered():
+    told = []
+    selection = TypeSelection()
+    dialog = FileTypesDialog(selection, lambda: told.append(1))
+    dialog._add.set_text("djvu, pdf")
+    dialog._add.emit("apply")
+    assert selection.selected == frozenset({"djvu", "pdf"}) and selection.extras == ("djvu",) and told == [1]
+    assert dialog._mine.get_visible() and [row.get_title() for row, _n, _c in dialog._extra_rows] == [".djvu"]
+    assert dialog._extra_rows[0][2].get_active() and dialog_row(dialog, "PDF")[1].get_active()
+    assert dialog._add.get_text() == ""  # ready for the next one
+
+
+def test_something_that_cannot_be_a_file_type_is_not_added_and_what_was_typed_stays_to_correct():
+    told = []
+    selection = TypeSelection()
+    dialog = FileTypesDialog(selection, lambda: told.append(1))
+    dialog._add.set_text("a/b")
+    dialog._add.emit("apply")
+    assert selection.selected == frozenset() and told == [] and dialog._add.get_text() == "a/b"
+
+
+def test_an_added_type_can_be_unticked_and_removed():
+    selection = TypeSelection({"djvu"})
+    dialog = FileTypesDialog(selection, lambda: None)
+    _row, name, check = dialog._extra_rows[0]
+    check.set_active(False)
+    assert selection.selected == frozenset() and selection.extras == ("djvu",)
+    dialog._forget(name)
+    assert selection.extras == () and dialog._extra_rows == [] and not dialog._mine.get_visible()
+
+
+def test_clear_unticks_everything_so_every_kind_of_file_is_saved_again():
+    told = []
+    selection = TypeSelection({"pdf", "mp4", "m4v", "djvu"})
+    dialog = FileTypesDialog(selection, lambda: told.append(1))
+    dialog._clear()
+    assert selection.selected == frozenset() and told == [1] and selection.extras == ("djvu",)
+    assert not any(check.get_active() for _g, _r, check, _f in dialog._format_rows)
+    assert not dialog._extra_rows[0][2].get_active()
+
+
+def test_the_search_keeps_the_matching_formats_and_hides_the_groups_left_empty():
+    dialog = FileTypesDialog(TypeSelection({"djvu"}), lambda: None)
+    dialog._search.set_text("mp3")
+    dialog._search.emit("search-changed")  # the entry says so a moment after the typing; here, at once
+    assert [format_.label for _g, row, _c, format_ in dialog._format_rows if row.get_visible()] == ["MP3"]
+    assert [group.get_title() for group in dialog._groups if group.get_visible()] == ["Audio"]
+    assert not dialog._extra_rows[0][0].get_visible()  # ".djvu" is not what was searched for
+    dialog._search.set_text("MP")  # any part of a name or of an extension, whatever the case
+    dialog._search.emit("search-changed")
+    visible = {format_.label for _g, row, _c, format_ in dialog._format_rows if row.get_visible()}
+    assert {"MP3", "MP4", "Other images"} <= visible and "PDF" not in visible  # "Other images" has bmp
+    dialog._search.set_text(".pdf")
+    dialog._search.emit("search-changed")
+    assert [format_.label for _g, row, _c, format_ in dialog._format_rows if row.get_visible()] == ["PDF"]
+    dialog._search.set_text("")
+    dialog._search.emit("search-changed")
+    assert all(row.get_visible() for _g, row, _c, _f in dialog._format_rows) and dialog._extra_rows[0][0].get_visible()
+
+
+def test_the_row_of_the_form_says_what_is_chosen_and_follows_the_list():
+    told = []
+    row = FileTypesRow(TypeSelection(), lambda: told.append(1))
+    assert row.get_title() == "File types" and row.get_subtitle() == "All types" and row.selected == frozenset()
+    row.selection.set_checked(format_named("MP3"), True)
+    row._changed()  # what the list does after a tick
+    assert row.get_subtitle() == "mp3" and told == [1] and row.selected == frozenset({"mp3"})
+
+
+def test_the_file_types_are_in_the_only_some_files_part_of_the_form(make_tab):
+    tab, _recorder = make_tab()
+    assert tab._file_types.get_title() == "File types" and tab._file_types.get_subtitle() == "All types"
+    assert tab._build_settings() is None  # no channel yet
+    tab._channel.set_text("news_channel")
+    assert tab._build_settings().extensions == frozenset()  # nothing chosen: every kind of file
+
+
+def test_the_chosen_file_types_go_to_the_archiver_only_when_files_are_saved(make_tab):
+    tab, _recorder = make_tab()
+    tab._channel.set_text("news_channel")
+    tab._file_types.selection.set_checked(format_named("PDF"), True)
+    tab._file_types.selection.add("djvu")
+    assert tab._build_settings().extensions == frozenset({"pdf", "djvu"})
+    tab._mode.set_selected(1)  # text only: the types mean nothing
+    assert tab._selected_mode().saves_files is False and tab._build_settings().extensions == frozenset()
+
+
+def test_the_file_types_and_the_ones_the_user_added_are_remembered(make_tab):
+    tab, _recorder = make_tab()
+    tab._file_types.selection.set_checked(format_named("MP4"), True)
+    tab._file_types.selection.add("djvu, epub")
+    tab._file_types._changed()
+    saved = AppConfig.load()
+    assert saved.telegram_file_types == "djvu,epub,m4v,mp4" and saved.telegram_extra_types == "djvu"
+    again, _recorder = make_tab()
+    assert again._file_types.selected == frozenset({"djvu", "epub", "m4v", "mp4"})
+    assert again._file_types.selection.extras == ("djvu",) and again._file_types.get_subtitle() == "mp4, djvu, epub"
+
+
+def test_a_run_saves_only_the_files_of_the_chosen_types(make_tab, tmp_path):
+    messages = [
+        FakeMessage(id=1, text="report", media=document_media("report.pdf", size=3)),
+        FakeMessage(id=2, text="holiday", media=document_media("holiday.mp4", size=4)),
+        FakeMessage(id=3, text="a book", media=document_media("book.epub", size=5)),
+    ]
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages)
+    tab._file_types.selection.set_checked(format_named("PDF"), True)
+    tab._file_types.selection.add("epub")
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert sorted(path.name for path in (tmp_path / "news_channel" / "files").iterdir()) == ["book.epub", "report.pdf"]
 
 
 # --- a run, from the button to the files ---

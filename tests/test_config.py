@@ -107,3 +107,9 @@ def test_a_time_period_of_the_wrong_kind_in_the_file_falls_back_to_its_default()
     loaded = AppConfig.load()
     assert loaded.telegram_period == "all" and loaded.telegram_period_from == "" and loaded.output_dir == "/x"
 
+
+def test_the_file_formats_of_a_telegram_archive_are_saved_and_start_as_every_kind_of_file():
+    assert AppConfig().telegram_file_types == "" and AppConfig().telegram_extra_types == ""
+    AppConfig(telegram_file_types="mp4,pdf", telegram_extra_types="djvu").save()
+    loaded = AppConfig.load()
+    assert (loaded.telegram_file_types, loaded.telegram_extra_types) == ("mp4,pdf", "djvu")

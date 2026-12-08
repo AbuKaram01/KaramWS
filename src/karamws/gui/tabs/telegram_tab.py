@@ -17,12 +17,13 @@ from ...telegram.channel import ChannelError
 from ...telegram.client import has_session, new_client
 from ...telegram.credentials import Credentials, load_credentials
 from ...telegram.layout import output_paths
-from ...telegram.naming import parse_extensions
+from ...telegram.formats import TypeSelection, join_types, split_types
 from ...telegram.period import CHOICES, CUSTOM, known_key, parse_day, period_bounds
 from ...telegram.problems import describe_error
 from ...telegram.runner import AsyncThread
 from ..date_row import DateRow
 from ..dispatch import run_on_main_thread
+from ..file_types import FileTypesRow
 from ..folders import choose_folder, saved_telegram_dir
 from ..presentation import display_path
 from ..telegram_login import TelegramLoginDialog
@@ -78,10 +79,13 @@ class TelegramTab(Adw.Bin):
             "From", parse_day(config.telegram_period_from) or today - timedelta(days=7), self._on_days_changed,
         )
         self._last_day = DateRow("To", parse_day(config.telegram_period_to) or today, self._on_days_changed)
-        self._types = Adw.EntryRow(title="File types (for example pdf, mp4)")
+        self._file_types = FileTypesRow(
+            TypeSelection(split_types(config.telegram_file_types), split_types(config.telegram_extra_types)),
+            self._on_types_changed,
+        )
         self._name = Adw.EntryRow(title="File name contains")
         self._filters = Adw.ExpanderRow(title="Only some files", subtitle="Optional")
-        self._filters.add_row(self._types)
+        self._filters.add_row(self._file_types)
         self._filters.add_row(self._name)
         self._resume = Adw.SwitchRow(
             title="Continue from where it stopped", subtitle="Skip what an earlier run already saved", active=True,
@@ -230,6 +234,12 @@ class TelegramTab(Adw.Bin):
         self._show_period_rows()
         update_saved_config(telegram_period=self._selected_period())
 
+    def _on_types_changed(self) -> None:
+        selection = self._file_types.selection
+        update_saved_config(
+            telegram_file_types=join_types(selection.selected), telegram_extra_types=join_types(selection.extras),
+        )
+
     def _on_days_changed(self, _day: date) -> None:
         update_saved_config(
             telegram_period_from=self._first_day.date.isoformat(), telegram_period_to=self._last_day.date.isoformat(),
@@ -272,7 +282,7 @@ class TelegramTab(Adw.Bin):
             mode=mode,
             text_path=text_path,
             files_dir=files_dir,
-            extensions=parse_extensions(self._types.get_text()) if mode.saves_files else frozenset(),
+            extensions=self._file_types.selected if mode.saves_files else frozenset(),
             name_contains=self._name.get_text().strip().lower() if mode.saves_files else "",
             resume=self._resume.get_active(),
             since=since,
