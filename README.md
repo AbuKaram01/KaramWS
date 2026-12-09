@@ -33,8 +33,15 @@ in **Preferences**.
 2. In the **Telegram** tab, press **Sign In** and follow the steps: your phone number, the code Telegram sends to your
    Telegram app, and your password if the account has two-step verification. You stay signed in until you press
    **Sign Out**.
-3. Type the channel (`news_channel`, `@news_channel`, a `t.me` link, or its number), choose what to save (text, files, or
-   both), the time period and the folder, and press **Start**.
+3. Press **Add Channel** and type the channel (`news_channel`, `@news_channel`, a `t.me` link, or its number). Every
+   channel has settings of its own: what to save (text, files, or both), the time period, the limits below, and whether
+   to continue from where it stopped. Add as many channels as you like. Choose the folder, and press **Start**.
+
+**Start** saves the channels that are switched on, one after the other (so that Telegram's limits on one account are
+respected), and shows which one is under way and, at the end, a line for each with its counts and a button for its
+folder. A channel that cannot be opened is reported and the next one goes on. **Stop** ends the one under way, keeps
+what it saved, and leaves the rest unstarted. The play button of a channel saves only that channel, even if it is
+switched off. The channels and their settings are kept in `telegram_channels.json` in the data folder.
 
 Each channel gets its own folder, `<folder>/<channel>/`, with `messages.txt` (every message with its views, reactions,
 date and link) and `files/`. You can limit the files to some types, which you tick in a list (documents, images, video, audio, archives, programs;

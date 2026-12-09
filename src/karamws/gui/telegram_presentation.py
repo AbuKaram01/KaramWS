@@ -4,6 +4,7 @@
 """What the Telegram tab shows for what the archiver reports: pure functions, so they can be tested without a window."""
 
 from ..telegram import ArchiveEvent, ArchiveResult, ArchiveStats, EventKind, Outcome, SaveMode
+from ..telegram.batch import JobResult
 from .presentation import EventRow
 
 _ICONS = {
@@ -39,3 +40,47 @@ def finish_headline(result: ArchiveResult) -> str:
 def finish_notification(result: ArchiveResult, mode: SaveMode) -> tuple[str, str]:
     """The title and the text of the desktop notification shown when an archive ends."""
     return f"KaramWS: {finish_headline(result)}", summarize_stats(result.stats, mode)
+
+
+def sum_stats(*stats: ArchiveStats) -> ArchiveStats:
+    """The counts of several channels together."""
+    return ArchiveStats(
+        messages=sum(s.messages for s in stats), texts=sum(s.texts for s in stats), files=sum(s.files for s in stats),
+        skipped=sum(s.skipped for s in stats), failed=sum(s.failed for s in stats),
+    )
+
+
+def channel_icon(job: JobResult) -> str:
+    """The icon in front of a channel's line of the results: how that channel ended."""
+    if not job.started:
+        return "media-skip-forward-symbolic"
+    return {
+        Outcome.DONE: "object-select-symbolic",
+        Outcome.STOPPED: "media-playback-stop-symbolic",
+        Outcome.FAILED: "dialog-warning-symbolic",
+    }[job.result.outcome]
+
+
+def channel_line(job: JobResult) -> str:
+    """What a channel's line of the results says about it: how it ended and its counts."""
+    if not job.started:
+        return "Not started"
+    mode = job.settings.mode if job.settings is not None else SaveMode.BOTH
+    return f"{finish_headline(job.result)} · {summarize_stats(job.result.stats, mode)}"
+
+
+def batch_headline(results: list[JobResult]) -> str:
+    """One line for a run of several channels: ``5 channels: 3 done, 1 stopped, 1 not started``."""
+    done = sum(1 for r in results if r.started and r.result.outcome is Outcome.DONE)
+    stopped = sum(1 for r in results if r.started and r.result.outcome is Outcome.STOPPED)
+    failed = sum(1 for r in results if r.started and r.result.outcome is Outcome.FAILED)
+    waiting = sum(1 for r in results if not r.started)
+    named = ((done, "done"), (stopped, "stopped"), (failed, "failed"), (waiting, "not started"))
+    return f"{len(results)} channels: " + ", ".join(f"{count} {word}" for count, word in named if count)
+
+
+def batch_notification(results: list[JobResult]) -> tuple[str, str]:
+    """The title and the text of the desktop notification shown when a run of several channels ends."""
+    total = sum_stats(*(r.result.stats for r in results))
+    return f"KaramWS: {batch_headline(results)}", summarize_stats(total, SaveMode.BOTH)
+

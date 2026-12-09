@@ -148,3 +148,29 @@ class SignedInClient(FakeClient):
     async def log_out(self):
         self.logged_out = True
         self.authorized = False
+
+
+class ManyChannelsClient(SignedInClient):
+    """A signed-in client that serves several channels, ``{username: messages}``, each with a number of its own.
+
+    A channel is opened by asking for it, so what it serves is that of the channel asked for last: the runs of the
+    archiver do not overlap, so that is the one being archived.
+    """
+
+    def __init__(self, channels: dict[str, list]):
+        super().__init__([], None)
+        self._entities = {name: channel(name, channel_id=1000 + number) for number, name in enumerate(channels, 1)}
+        self._served = {
+            self._entities[name].id: sorted(messages, key=lambda message: message.id)
+            for name, messages in channels.items()
+        }
+        self.opened: list[str] = []  # the channels asked for, in order
+
+    async def get_entity(self, reference):
+        name = str(reference).lstrip("@")
+        if name not in self._entities:
+            raise ValueError("Cannot find any entity corresponding to the input")
+        self.opened.append(name)
+        self.entity = self._entities[name]
+        self.messages = self._served[self.entity.id]
+        return self.entity

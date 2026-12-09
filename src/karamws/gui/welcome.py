@@ -34,7 +34,8 @@ _FEATURES = (
      "Paste the link of an article and press Add, then add as many more as you like. When you press Start, KaramWS "
      "saves each article as a Markdown file."),
     ("mail-send-symbolic", "Telegram channels",
-     "Sign in once in the Telegram tab, then save a channel's messages into a text file and its files into a folder."),
+     "Sign in once in the Telegram tab, add your channels, and save their messages into text files and their "
+     "files into folders."),
     ("utilities-terminal-symbolic", "Pages that need JavaScript",
      "Some sites only show their text after JavaScript runs. KaramWS opens those in a real browser (Chromium) when "
      "it has to."),

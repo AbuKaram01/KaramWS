@@ -47,17 +47,10 @@ class AppConfig:
     welcome_done: bool = False
     # The tab that was open when the window was closed: "articles" or "telegram".
     last_tab: str = "articles"
-    # Where the Telegram archives are saved (empty = the default folder, Documents/Telegram) and what they save:
-    # "both", "text" or "files".
+    # Where the Telegram archives are saved (empty = the default folder, Documents/Telegram), and the file formats the
+    # user added to the list of formats (``djvu,fb3``). What is saved from each channel is kept with the channel, in
+    # ``telegram_channels.json`` (see ``karamws.telegram.channels``).
     telegram_output_dir: str = ""
-    telegram_mode: str = "both"
-    # The time period of a Telegram archive: one of the keys of ``karamws.telegram.period.CHOICES``, and, for the
-    # custom range, its first and last day as ``2026-12-07`` (empty = not chosen yet).
-    telegram_period: str = "all"
-    telegram_period_from: str = ""
-    telegram_period_to: str = ""
-    # The file formats to save (``pdf,mp4``; empty = every kind of file) and the ones the user added to the list.
-    telegram_file_types: str = ""
     telegram_extra_types: str = ""
 
     @property

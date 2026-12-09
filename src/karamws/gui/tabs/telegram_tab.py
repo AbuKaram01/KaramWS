@@ -1,60 +1,62 @@
 # SPDX-FileCopyrightText: 2026 AbuKaram01
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""The Telegram tab: sign in once, name a channel, and save its messages and files."""
+"""The Telegram tab: sign in once, list the channels to save, and save them, each with its own settings."""
 
 import threading
 from collections.abc import Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from gi.repository import Adw, Gtk
 
 from ...config import AppConfig, update_saved_config
-from ...telegram import ArchiveResult, ArchiveSettings, SaveMode
 from ...telegram.auth import Account, current_account, sign_out
-from ...telegram.channel import ChannelError
+from ...telegram import SaveMode
+from ...telegram.batch import BatchJob, JobResult
+from ...telegram.channels import ChannelProfile, ChannelStore, same_channel, settings_for
 from ...telegram.client import has_session, new_client
 from ...telegram.credentials import Credentials, load_credentials
-from ...telegram.layout import output_paths
 from ...telegram.formats import TypeSelection, join_types, split_types
-from ...telegram.period import CHOICES, CUSTOM, known_key, parse_day, period_bounds
-from ...telegram.words import read_words
 from ...telegram.problems import describe_error
 from ...telegram.runner import AsyncThread
-from ..date_row import DateRow
+from ..channel_form import ChannelDialog
+from ..channel_list import ChannelRow
 from ..dispatch import run_on_main_thread
-from ..file_types import FileTypesRow
 from ..folders import choose_folder, saved_telegram_dir
 from ..presentation import display_path
 from ..telegram_login import TelegramLoginDialog
-from ..telegram_presentation import finish_notification
+from ..telegram_presentation import batch_notification, finish_notification
 from ..telegram_results import TelegramResults
-from ..telegram_worker import ArchiveWorker
+from ..telegram_worker import BatchWorker
 from .base import Host, show_start, show_stop, tab_page
 
-_MODES = (SaveMode.BOTH, SaveMode.TEXT, SaveMode.FILES)
-_MODE_LABELS = ("Text and files", "Text only", "Files only")
-_PERIOD_KEYS = tuple(choice.key for choice in CHOICES)
-_PERIOD_LABELS = tuple(choice.label for choice in CHOICES)
 _NO_CREDENTIALS = "Add your API ID and hash in Preferences first."
+_NO_CHANNELS = "Add a channel first."
+_NONE_ON = "Turn on at least one channel first."
 
 
 class TelegramTab(Adw.Bin):
-    """Saves a channel's messages into a text file and its attachments into a folder.
+    """Saves the messages and files of the channels in its list, one after the other.
 
-    ``client_factory`` makes the Telegram client from the credentials; tests pass a fake one.
+    ``client_factory`` makes the Telegram client from the credentials; tests pass a fake one, and a ``store`` that
+    keeps the list somewhere else.
     """
 
-    def __init__(self, host: Host, client_factory: Callable[[Credentials], object] = new_client):
+    def __init__(
+        self,
+        host: Host,
+        client_factory: Callable[[Credentials], object] = new_client,
+        store: ChannelStore | None = None,
+    ):
         super().__init__()
         self._host = host
         self._client_factory = client_factory
-        self._worker: ArchiveWorker | None = None
+        self._store = store or ChannelStore()
+        self._channels: list[ChannelProfile] = self._store.load()
+        self._worker: BatchWorker | None = None
         self._busy_account = False
         self._account_check = 0  # which check of the account is the latest: an older answer is ignored
-        self._archive_folder: Path | None = None
-        self._last_mode = SaveMode.BOTH
         config = AppConfig.load()
         self._output_dir = saved_telegram_dir(config)
 
@@ -64,47 +66,26 @@ class TelegramTab(Adw.Bin):
         self._account_row.add_suffix(self._account_button)
         self._account_action: Callable[[], None] = lambda: None
 
-        self._mode = Adw.ComboRow(title="What to save", model=Gtk.StringList.new(list(_MODE_LABELS)))
-        self._mode.set_selected(_MODES.index(_mode_named(config.telegram_mode)))
-        self._mode.connect("notify::selected", self._on_mode_changed)
-        self._channel = Adw.EntryRow(title="Channel (username, link or number)")
-        self._channel.connect("changed", lambda row: row.remove_css_class("error"))
-        self._period = Adw.ComboRow(
-            title="Time period", subtitle="Only the messages sent in this period are saved",
-            model=Gtk.StringList.new(list(_PERIOD_LABELS)),
+        self._channel_group = Adw.PreferencesGroup(title="Channels")
+        self._add_button = Gtk.Button(css_classes=["flat"], valign=Gtk.Align.CENTER)
+        self._add_button.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="Add Channel"))
+        self._add_button.connect("clicked", lambda _button: self._open_dialog(None))
+        self._channel_group.set_header_suffix(self._add_button)
+        self._empty_row = Adw.ActionRow(
+            title="No channels yet", subtitle="Press Add Channel to choose one to save.", use_markup=False,
+            sensitive=False,
         )
-        self._period.set_selected(_PERIOD_KEYS.index(known_key(config.telegram_period)))
-        self._period.connect("notify::selected", self._on_period_changed)
-        today = date.today()
-        self._first_day = DateRow(
-            "From", parse_day(config.telegram_period_from) or today - timedelta(days=7), self._on_days_changed,
-        )
-        self._last_day = DateRow("To", parse_day(config.telegram_period_to) or today, self._on_days_changed)
-        self._file_types = FileTypesRow(
-            TypeSelection(split_types(config.telegram_file_types), split_types(config.telegram_extra_types)),
-            self._on_types_changed,
-        )
-        self._name = Adw.EntryRow(title="File name has one of these words (separated by commas)")
-        self._filters = Adw.ExpanderRow(title="Only some files", subtitle="Optional")
-        self._filters.add_row(self._file_types)
-        self._filters.add_row(self._name)
-        self._words = Adw.EntryRow(title="Text has one of these words or phrases (separated by commas)")
-        self._text_filters = Adw.ExpanderRow(title="Only some texts", subtitle="Optional")
-        self._text_filters.add_row(self._words)
-        self._resume = Adw.SwitchRow(
-            title="Continue from where it stopped", subtitle="Skip what an earlier run already saved", active=True,
-        )
+        self._rows: list[Adw.ActionRow] = []
+
         self._folder = Adw.ActionRow(title="Save to", use_markup=False)
         self._folder.add_suffix(self._folder_button())
         self._show_folder()
+        self._folder_group = _group(self._folder)
 
         self._form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self._form.append(_group(self._account_row))
-        self._form.append(_group(
-            self._mode, self._channel, self._period, self._first_day, self._last_day, self._text_filters, self._filters,
-            self._resume,
-        ))
-        self._form.append(_group(self._folder))
+        self._form.append(self._channel_group)
+        self._form.append(self._folder_group)
 
         self._results = TelegramResults(on_open_folder=self._open_folder)
         self._action_button = Gtk.Button(halign=Gtk.Align.CENTER)
@@ -112,13 +93,17 @@ class TelegramTab(Adw.Bin):
         show_start(self._action_button)
         self.set_child(tab_page([self._form, self._action_button, self._results]))
 
-        self._on_mode_changed()
-        self._show_period_rows()
+        self._rebuild_channels()
         self.refresh_account()
 
     @property
     def running(self) -> bool:
         return self._worker is not None
+
+    @property
+    def channels(self) -> list[ChannelProfile]:
+        """The channels in the list, in order."""
+        return list(self._channels)
 
     def cancel(self) -> None:
         """Stop the archive that is running, if any (used when the window is closed)."""
@@ -216,40 +201,87 @@ class TelegramTab(Adw.Bin):
         self._busy_account = False
         self.refresh_account()
 
-    # --- The form ---
+    # --- The channels ---
 
-    def _selected_mode(self) -> SaveMode:
-        return _MODES[self._mode.get_selected()]
+    def _rebuild_channels(self) -> None:
+        """Show the list as it is now."""
+        for row in self._rows:
+            self._channel_group.remove(row)
+        self._rows.clear()
+        if not self._channels:
+            self._rows.append(self._empty_row)
+        else:
+            for profile in self._channels:
+                self._rows.append(ChannelRow(
+                    profile, self._edit_channel, self._start_one, self._set_enabled, self._confirm_remove,
+                ))
+        for row in self._rows:
+            self._channel_group.add(row)
 
-    def _on_mode_changed(self, *_args) -> None:
-        mode = self._selected_mode()
-        self._filters.set_visible(mode.saves_files)
-        self._text_filters.set_visible(mode.saves_text)
-        update_saved_config(telegram_mode=mode.value)
+    def _save_channels(self) -> None:
+        try:
+            self._store.save(self._channels)
+        except OSError as error:
+            self._host.notify(f"Could not save the list of channels: {error.strerror or error}")
 
-    def _selected_period(self) -> str:
-        return _PERIOD_KEYS[self._period.get_selected()]
+    def _find(self, profile_id: str) -> ChannelProfile | None:
+        return next((profile for profile in self._channels if profile.id == profile_id), None)
 
-    def _show_period_rows(self) -> None:
-        """The two days are only asked for when the period is a custom range."""
-        custom = self._selected_period() == CUSTOM
-        self._first_day.set_visible(custom)
-        self._last_day.set_visible(custom)
+    def _open_dialog(self, profile: ChannelProfile | None) -> None:
+        extras = split_types(AppConfig.load().telegram_extra_types)
+        ChannelDialog(
+            profile, extras, self._validate, self._on_saved, self._on_extras_changed,
+        ).present(self.get_root())
 
-    def _on_period_changed(self, *_args) -> None:
-        self._show_period_rows()
-        update_saved_config(telegram_period=self._selected_period())
+    def _validate(self, candidate: ChannelProfile) -> str | None:
+        """Why a channel cannot be kept in the list: the same channel twice would write into one folder."""
+        if any(other.id != candidate.id and same_channel(other.channel, candidate.channel) for other in self._channels):
+            return "That channel is already in the list."
+        return None
 
-    def _on_types_changed(self) -> None:
-        selection = self._file_types.selection
-        update_saved_config(
-            telegram_file_types=join_types(selection.selected), telegram_extra_types=join_types(selection.extras),
+    def _on_saved(self, profile: ChannelProfile) -> None:
+        if self._find(profile.id) is None:
+            self._channels.append(profile)
+        else:
+            self._channels = [profile if other.id == profile.id else other for other in self._channels]
+        self._save_channels()
+        self._rebuild_channels()
+
+    def _on_extras_changed(self, selection: TypeSelection) -> None:
+        update_saved_config(telegram_extra_types=join_types(selection.extras))
+
+    def _edit_channel(self, profile_id: str) -> None:
+        profile = self._find(profile_id)
+        if profile is not None:
+            self._open_dialog(profile)
+
+    def _set_enabled(self, profile_id: str, enabled: bool) -> None:
+        profile = self._find(profile_id)
+        if profile is not None and profile.enabled != enabled:
+            self._channels = [p.with_(enabled=enabled) if p.id == profile_id else p for p in self._channels]
+            self._save_channels()
+
+    def _confirm_remove(self, profile_id: str) -> None:
+        profile = self._find(profile_id)
+        if profile is None:
+            return
+        dialog = Adw.AlertDialog(
+            heading=f"Remove {profile.channel}?",
+            body="It is taken off the list. What was saved stays where it is.",
         )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Remove")
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.connect("response", lambda _dialog, response: self._remove(profile_id) if response == "remove" else None)
+        dialog.present(self.get_root())
 
-    def _on_days_changed(self, _day: date) -> None:
-        update_saved_config(
-            telegram_period_from=self._first_day.date.isoformat(), telegram_period_to=self._last_day.date.isoformat(),
-        )
+    def _remove(self, profile_id: str) -> None:
+        self._channels = [profile for profile in self._channels if profile.id != profile_id]
+        self._save_channels()
+        self._rebuild_channels()
+
+    # --- The folder ---
 
     def _folder_button(self) -> Gtk.Button:
         button = Gtk.Button(
@@ -269,47 +301,21 @@ class TelegramTab(Adw.Bin):
     def _show_folder(self) -> None:
         self._folder.set_subtitle(display_path(self._output_dir, Path.home()))
 
-    def _build_settings(self) -> ArchiveSettings | None:
-        """Read the form; None (with the reason shown to the user) when something is missing."""
-        mode = self._selected_mode()
-        channel = self._channel.get_text().strip()
-        try:
-            text_path, files_dir = output_paths(self._output_dir, channel, mode)
-        except ChannelError as error:
-            self._channel.add_css_class("error")
-            self._channel.grab_focus()
-            self._host.notify(str(error))
-            return None
-        since, until = period_bounds(
-            self._selected_period(), self._first_day.date, self._last_day.date, datetime.now(timezone.utc),
-        )
-        settings = ArchiveSettings(
-            channel=channel,
-            mode=mode,
-            text_path=text_path,
-            files_dir=files_dir,
-            extensions=self._file_types.selected if mode.saves_files else frozenset(),
-            name_words=read_words(self._name.get_text()) if mode.saves_files else (),
-            text_words=read_words(self._words.get_text()) if mode.saves_text else (),
-            resume=self._resume.get_active(),
-            since=since,
-            until=until,
-        )
-        problem = settings.problem()
-        if problem:
-            self._host.notify(problem)
-            return None
-        return settings
-
     # --- Running an archive ---
 
     def _on_action_clicked(self) -> None:
         if self._worker is None:
-            self._start()
+            self._start([profile for profile in self._channels if profile.enabled], _NONE_ON)
         else:
             self._stop()
 
-    def _start(self) -> None:
+    def _start_one(self, profile_id: str) -> None:
+        """Save only this channel now, whether or not it is switched on for Start."""
+        profile = self._find(profile_id)
+        if profile is not None and self._worker is None:
+            self._start([profile], _NONE_ON)
+
+    def _start(self, profiles: list[ChannelProfile], nothing: str) -> None:
         credentials = load_credentials()
         if credentials is None:
             self._host.notify(_NO_CREDENTIALS)
@@ -318,40 +324,56 @@ class TelegramTab(Adw.Bin):
             self._host.notify("Sign in to Telegram first.")
             self._sign_in()
             return
-        settings = self._build_settings()
-        if settings is None:
+        if not self._channels:
+            self._host.notify(_NO_CHANNELS)
             return
-        self._last_mode = settings.mode
-        self._archive_folder = (settings.text_path or settings.files_dir).parent
-        self._form.set_sensitive(False)
-        self._results.start(settings.mode)
+        if not profiles:
+            self._host.notify(nothing)
+            return
+        folder = self._output_dir
+        jobs = [BatchJob(profile.id, profile.channel, self._preparer(profile, folder)) for profile in profiles]
+        self._lock(True)
+        self._results.start(len(jobs))
         show_stop(self._action_button)
-        self._worker = ArchiveWorker(
-            credentials, settings, self._results.handle, self._on_finished, client_factory=self._client_factory,
+        self._worker = BatchWorker(
+            credentials, jobs, self._results.handle, self._on_finished, client_factory=self._client_factory,
         )
         self._worker.start()
+
+    @staticmethod
+    def _preparer(profile: ChannelProfile, folder: Path):
+        """What makes the settings of ``profile`` when the channel's turn comes (a period counts back from then)."""
+
+        def prepare():
+            return settings_for(profile, folder, datetime.now(timezone.utc))
+
+        return prepare
+
+    def _lock(self, locked: bool) -> None:
+        """While a run is under way the list and the folder cannot be changed."""
+        self._channel_group.set_sensitive(not locked)
+        self._folder_group.set_sensitive(not locked)
 
     def _stop(self) -> None:
         self._worker.cancel()
         self._action_button.set_sensitive(False)
         self._results.show_stopping()
 
-    def _on_finished(self, result: ArchiveResult) -> None:
+    def _on_finished(self, results: list[JobResult]) -> None:
         self._worker = None
-        self._form.set_sensitive(True)
+        self._lock(False)
         show_start(self._action_button)
-        self._results.finish(result)
+        self._results.finish(results)
         if AppConfig.load().notify_when_done:
-            self._host.notify_finished(*finish_notification(result, self._last_mode))
+            if len(results) == 1:
+                mode = results[0].settings.mode if results[0].settings is not None else SaveMode.BOTH
+                self._host.notify_finished(*finish_notification(results[0].result, mode))
+            else:
+                self._host.notify_finished(*batch_notification(results))
         self.refresh_account()  # a failure may have ended the session
 
-    def _open_folder(self) -> None:
-        if self._archive_folder is not None:
-            self._host.open_folder(str(self._archive_folder))
-
-
-def _mode_named(name: str) -> SaveMode:
-    return next((mode for mode in _MODES if mode.value == name), SaveMode.BOTH)
+    def _open_folder(self, folder: str) -> None:
+        self._host.open_folder(folder)
 
 
 def _group(*rows: Gtk.Widget) -> Adw.PreferencesGroup:

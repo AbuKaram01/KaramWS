@@ -5,6 +5,7 @@
 
 import itertools
 import time
+from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as day_time
 
@@ -19,6 +20,8 @@ from karamws import APP_ID  # noqa: E402
 from karamws.config import AppConfig, update_saved_config  # noqa: E402
 from karamws.core.history import new_entry  # noqa: E402
 from karamws.gui.application import Application  # noqa: E402
+from karamws.gui.channel_form import ChannelDialog, ChannelForm  # noqa: E402
+from karamws.gui.channel_list import ChannelRow  # noqa: E402
 from karamws.gui.date_row import DateRow  # noqa: E402
 from karamws.gui.file_types import FileTypesDialog, FileTypesRow  # noqa: E402
 from karamws.gui.tabs.base import Host  # noqa: E402
@@ -26,7 +29,10 @@ from karamws.gui.tabs.telegram_tab import TelegramTab  # noqa: E402
 from karamws.gui.telegram_login import TelegramLoginDialog  # noqa: E402
 from karamws.gui.telegram_results import TelegramResults  # noqa: E402
 from karamws.gui.window import ARTICLES_TAB, TELEGRAM_TAB, MainWindow  # noqa: E402
-from karamws.telegram import ArchiveEvent, ArchiveStats, EventKind, SaveMode  # noqa: E402
+from karamws.telegram import ArchiveEvent, ArchiveResult, ArchiveSettings, ArchiveStats, EventKind  # noqa: E402
+from karamws.telegram import Outcome, SaveMode  # noqa: E402
+from karamws.telegram.batch import BatchEvent, BatchEventKind, BatchJob, JobResult  # noqa: E402
+from karamws.telegram.channels import ChannelStore, describe_profile, new_profile  # noqa: E402
 from karamws.telegram.client import session_files  # noqa: E402
 from karamws.telegram.formats import ALL_FORMATS, GROUPS, TypeSelection  # noqa: E402
 from karamws.telegram.period import CHOICES  # noqa: E402
@@ -37,7 +43,13 @@ from karamws.telegram.credentials import (  # noqa: E402
     save_credentials,
 )
 from test_telegram_account import FakeAuthClient  # noqa: E402
-from telegram_support import FakeMessage, SignedInClient, document_media, photo_media  # noqa: E402
+from telegram_support import (  # noqa: E402
+    FakeMessage,
+    ManyChannelsClient,
+    SignedInClient,
+    document_media,
+    photo_media,
+)
 
 if Gdk.Display.get_default() is None:
     pytest.skip("needs a display (run under xvfb-run)", allow_module_level=True)
@@ -108,6 +120,17 @@ def account_text(tab):
     return tab._account_row.get_subtitle()
 
 
+def add_channel(tab, channel="@news_channel", **settings):
+    """Put a channel in the tab's list, the way the dialog does when the user presses Save."""
+    profile = new_profile(channel, **settings)
+    tab._on_saved(profile)
+    return profile
+
+
+def channel_rows(tab):
+    return [row for row in tab._rows if isinstance(row, ChannelRow)]
+
+
 # --- the account ---
 
 def test_without_the_api_id_and_hash_the_tab_sends_the_user_to_preferences(make_tab):
@@ -163,7 +186,7 @@ def test_signing_out_forgets_the_session_on_this_computer(make_tab):
 
 def test_start_without_the_api_id_and_hash_says_what_to_do(make_tab):
     tab, recorder = make_tab()
-    tab._channel.set_text("news_channel")
+    add_channel(tab)
     tab._action_button.emit("clicked")
     assert recorder.toasts == ["Add your API ID and hash in Preferences first."] and not tab.running
 
@@ -171,31 +194,10 @@ def test_start_without_the_api_id_and_hash_says_what_to_do(make_tab):
 def test_start_without_a_session_asks_the_user_to_sign_in_first(make_tab):
     save_credentials(Credentials(1234567, HASH))
     tab, recorder = make_tab()
-    tab._channel.set_text("news_channel")
+    add_channel(tab)
     tab._action_button.emit("clicked")
     assert recorder.toasts == ["Sign in to Telegram first."] and not tab.running
     assert pump(lambda: isinstance(tab.get_root().get_visible_dialog(), TelegramLoginDialog))
-
-
-def test_a_channel_that_cannot_be_a_channel_is_flagged_and_explained(make_tab):
-    sign_in_for_real()
-    tab, recorder = make_tab()
-    tab._channel.set_text("not a channel!")
-    tab._action_button.emit("clicked")
-    assert tab._channel.has_css_class("error") and "does not look like" in recorder.toasts[-1] and not tab.running
-    tab._channel.set_text("news_channel")  # typing again clears the flag
-    assert not tab._channel.has_css_class("error")
-
-
-def test_what_to_save_hides_the_file_filters_for_text_and_is_remembered(make_tab):
-    tab, _recorder = make_tab()
-    assert tab._filters.get_visible()
-    tab._mode.set_selected(1)  # text only
-    assert not tab._filters.get_visible() and AppConfig.load().telegram_mode == "text"
-    tab._mode.set_selected(2)  # files only
-    assert tab._filters.get_visible() and AppConfig.load().telegram_mode == "files"
-    again, _recorder = make_tab()
-    assert again._selected_mode() is SaveMode.FILES
 
 
 def test_the_folder_of_the_archives_is_remembered(make_tab, tmp_path):
@@ -215,94 +217,6 @@ WEEK_INDEX = [choice.key for choice in CHOICES].index("week")
 def local_midnight(day):
     """What the tab means by the start of a day: midnight on the clock of this computer, in UTC."""
     return datetime.combine(day, day_time.min).astimezone(timezone.utc)
-
-
-def test_the_time_period_starts_as_all_time_and_the_two_days_are_not_shown(make_tab):
-    tab, _recorder = make_tab()
-    assert tab._period.get_selected() == 0 and tab._period.get_selected_item().get_string() == "All time"
-    assert not tab._first_day.get_visible() and not tab._last_day.get_visible()
-    assert tab._build_settings() is None  # nothing typed yet, but only the channel is missing...
-    tab._channel.set_text("news_channel")
-    settings = tab._build_settings()
-    assert settings.since is None and settings.until is None  # ...and all time puts no limit on the archive
-
-
-def test_a_custom_range_shows_the_two_days_and_the_choices_are_remembered(make_tab):
-    tab, _recorder = make_tab()
-    tab._period.set_selected(CUSTOM_INDEX)
-    assert tab._first_day.get_visible() and tab._last_day.get_visible()
-    assert AppConfig.load().telegram_period == "custom"
-    tab._first_day.set_date(date(2026, 1, 3))
-    tab._last_day.set_date(date(2026, 1, 9))
-    tab._on_days_changed(date(2026, 1, 9))  # what picking a day in the calendar does
-    saved = AppConfig.load()
-    assert (saved.telegram_period_from, saved.telegram_period_to) == ("2026-01-03", "2026-01-09")
-
-    again, _recorder = make_tab()
-    assert again._selected_period() == "custom" and again._first_day.get_visible()
-    assert (again._first_day.date, again._last_day.date) == (date(2026, 1, 3), date(2026, 1, 9))
-
-
-def test_the_two_days_of_a_new_custom_range_are_the_last_week(make_tab):
-    tab, _recorder = make_tab()
-    assert tab._last_day.date == date.today() and tab._first_day.date == date.today() - timedelta(days=7)
-
-
-def test_a_saved_period_that_means_nothing_falls_back_to_all_time_and_to_the_default_days(make_tab):
-    update_saved_config(telegram_period="fortnight", telegram_period_from="soon", telegram_period_to="")
-    tab, _recorder = make_tab()
-    assert tab._selected_period() == "all" and tab._last_day.date == date.today()
-
-
-def test_a_custom_range_is_given_to_the_archiver_as_whole_days(make_tab):
-    tab, _recorder = make_tab()
-    tab._channel.set_text("news_channel")
-    tab._period.set_selected(CUSTOM_INDEX)
-    tab._first_day.set_date(date(2026, 1, 3))
-    tab._last_day.set_date(date(2026, 1, 5))
-    settings = tab._build_settings()
-    assert settings.since == local_midnight(date(2026, 1, 3))
-    assert settings.until == local_midnight(date(2026, 1, 6))  # the whole of the 5th is in
-
-
-def test_a_last_period_counts_back_from_the_moment_the_run_starts(make_tab):
-    tab, _recorder = make_tab()
-    tab._channel.set_text("news_channel")
-    tab._period.set_selected(WEEK_INDEX)
-    assert not tab._first_day.get_visible()
-    before = datetime.now(timezone.utc)
-    settings = tab._build_settings()
-    after = datetime.now(timezone.utc)
-    assert before - timedelta(days=7) <= settings.since <= after - timedelta(days=7) and settings.until is None
-
-
-def test_a_custom_range_that_ends_before_it_starts_is_explained_and_not_run(make_tab):
-    sign_in_for_real()
-    tab, recorder = make_tab()
-    tab._channel.set_text("news_channel")
-    tab._period.set_selected(CUSTOM_INDEX)
-    tab._first_day.set_date(date(2026, 1, 9))
-    tab._last_day.set_date(date(2026, 1, 3))
-    tab._action_button.emit("clicked")
-    assert recorder.toasts[-1] == "The time period ends before it starts." and not tab.running
-
-
-def test_a_run_saves_only_the_messages_of_the_chosen_days(make_tab, tmp_path):
-    # Midday and the evening of the days around the range, so that the result is the same in every time zone.
-    messages = [
-        FakeMessage(id=1, text="too early", date=datetime(2026, 1, 8, 12, tzinfo=timezone.utc)),
-        FakeMessage(id=2, text="inside", date=datetime(2026, 1, 10, 20, tzinfo=timezone.utc)),
-        FakeMessage(id=3, text="too late", date=datetime(2026, 1, 13, 12, tzinfo=timezone.utc)),
-    ]
-    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages)
-    tab._period.set_selected(CUSTOM_INDEX)
-    tab._first_day.set_date(date(2026, 1, 10))
-    tab._last_day.set_date(date(2026, 1, 11))
-    tab._action_button.emit("clicked")
-    assert pump(lambda: not tab.running)
-    written = (tmp_path / "news_channel" / "messages.txt").read_text(encoding="utf-8")
-    assert "inside" in written and "too early" not in written and "too late" not in written
-    assert tab._results.stats.messages == 1
 
 
 # --- the date row ---
@@ -443,108 +357,269 @@ def test_the_row_of_the_form_says_what_is_chosen_and_follows_the_list():
     assert row.get_subtitle() == "mp3" and told == [1] and row.selected == frozenset({"mp3"})
 
 
-def test_the_file_types_are_in_the_only_some_files_part_of_the_form(make_tab):
-    tab, _recorder = make_tab()
-    assert tab._file_types.get_title() == "File types" and tab._file_types.get_subtitle() == "All types"
-    assert tab._build_settings() is None  # no channel yet
-    tab._channel.set_text("news_channel")
-    assert tab._build_settings().extensions == frozenset()  # nothing chosen: every kind of file
-
-
-def test_the_chosen_file_types_go_to_the_archiver_only_when_files_are_saved(make_tab):
-    tab, _recorder = make_tab()
-    tab._channel.set_text("news_channel")
-    tab._file_types.selection.set_checked(format_named("PDF"), True)
-    tab._file_types.selection.add("djvu")
-    assert tab._build_settings().extensions == frozenset({"pdf", "djvu"})
-    tab._mode.set_selected(1)  # text only: the types mean nothing
-    assert tab._selected_mode().saves_files is False and tab._build_settings().extensions == frozenset()
-
-
-def test_the_file_types_and_the_ones_the_user_added_are_remembered(make_tab):
-    tab, _recorder = make_tab()
-    tab._file_types.selection.set_checked(format_named("MP4"), True)
-    tab._file_types.selection.add("djvu, epub")
-    tab._file_types._changed()
-    saved = AppConfig.load()
-    assert saved.telegram_file_types == "djvu,epub,m4v,mp4" and saved.telegram_extra_types == "djvu"
-    again, _recorder = make_tab()
-    assert again._file_types.selected == frozenset({"djvu", "epub", "m4v", "mp4"})
-    assert again._file_types.selection.extras == ("djvu",) and again._file_types.get_subtitle() == "mp4, djvu, epub"
-
-
-def test_a_run_saves_only_the_files_of_the_chosen_types(make_tab, tmp_path):
-    messages = [
-        FakeMessage(id=1, text="report", media=document_media("report.pdf", size=3)),
-        FakeMessage(id=2, text="holiday", media=document_media("holiday.mp4", size=4)),
-        FakeMessage(id=3, text="a book", media=document_media("book.epub", size=5)),
-    ]
-    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages)
-    tab._file_types.selection.set_checked(format_named("PDF"), True)
-    tab._file_types.selection.add("epub")
-    tab._action_button.emit("clicked")
-    assert pump(lambda: not tab.running)
-    assert sorted(path.name for path in (tmp_path / "news_channel" / "files").iterdir()) == ["book.epub", "report.pdf"]
-
-
 # --- the words ---
 
-def test_the_words_of_the_text_are_asked_for_when_texts_are_saved_and_the_file_filters_when_files_are(make_tab):
+# --- the form of one channel ---
+
+CUSTOM_INDEX = [choice.key for choice in CHOICES].index("custom")
+WEEK_INDEX = [choice.key for choice in CHOICES].index("week")
+
+
+def a_full_channel(**changes):
+    base = {
+        "mode": SaveMode.FILES, "period": "custom", "period_from": "2026-01-03", "period_to": "2026-01-09",
+        "file_types": frozenset({"pdf", "djvu"}), "name_words": ("report", "invoice"),
+        "text_words": ("sale", "free shipping"),
+        "resume": False, "enabled": False,
+    }
+    return new_profile("@news_channel", **{**base, **changes})
+
+
+def test_a_new_form_asks_for_everything_in_a_plain_way_and_hides_what_does_not_apply():
+    form = ChannelForm(None, ())
+    profile = form.profile()
+    assert (profile.channel, profile.mode, profile.period, profile.resume, profile.enabled) == (
+        "", SaveMode.BOTH, "all", True, True,
+    )
+    assert profile.file_types == frozenset() and profile.name_words == () and profile.text_words == ()
+    assert not form._first_day.get_visible() and not form._last_day.get_visible()  # not a custom range
+    assert form._text_filters.get_visible() and form._filters.get_visible()  # text and files
+    assert profile.id and form.profile().id != ChannelForm(None, ()).profile().id  # every new channel is its own
+
+
+def test_a_form_given_a_channel_shows_all_of_it_and_gives_it_back_unchanged():
+    channel = a_full_channel()
+    form = ChannelForm(channel, ())
+    assert form.profile(enabled=False) == channel
+    assert form._channel.get_text() == "@news_channel" and form._period.get_selected() == CUSTOM_INDEX
+    assert form._first_day.get_visible() and (form._first_day.date, form._last_day.date) == (
+        date(2026, 1, 3), date(2026, 1, 9),
+    )
+    assert form._file_types.get_subtitle() == "pdf, djvu" and form._words.get_text() == "sale, free shipping"
+    assert form._name.get_text() == "report, invoice" and not form._resume.get_active()
+
+
+def test_the_form_keeps_the_id_of_the_channel_it_edits_and_the_choice_to_start_it_or_not():
+    channel = a_full_channel()
+    form = ChannelForm(channel, ())
+    form._channel.set_text("  @other_channel  ")
+    changed = form.profile(enabled=True)
+    assert changed.id == channel.id and changed.channel == "@other_channel" and changed.enabled
+
+
+def test_what_to_save_decides_which_limits_are_asked_for():
+    form = ChannelForm(None, ())
+    form._mode.set_selected(1)  # text only
+    assert form._text_filters.get_visible() and not form._filters.get_visible()
+    assert form.profile().mode is SaveMode.TEXT
+    form._mode.set_selected(2)  # files only
+    assert not form._text_filters.get_visible() and form._filters.get_visible()
+    assert form.profile().mode is SaveMode.FILES
+
+
+def test_a_custom_range_shows_the_two_days_which_start_as_the_last_week():
+    form = ChannelForm(None, ())
+    form._period.set_selected(CUSTOM_INDEX)
+    assert form._first_day.get_visible() and form._last_day.get_visible()
+    assert form._last_day.date == date.today() and form._first_day.date == date.today() - timedelta(days=7)
+    form._period.set_selected(WEEK_INDEX)
+    assert not form._first_day.get_visible() and form.profile().period == "week"
+
+
+def test_a_period_that_means_nothing_in_the_file_is_all_time():
+    assert ChannelForm(new_profile("@news_channel", period="fortnight"), ())._selected_period() == "all"
+
+
+def test_the_file_types_come_with_the_ones_the_user_added_and_tell_when_those_change():
+    told = []
+    form = ChannelForm(new_profile("@news_channel", file_types=frozenset({"djvu"})), {"fb3"}, told.append)
+    assert form._file_types.selection.extras == ("djvu", "fb3")
+    form._file_types.selection.add("epub, mobi")
+    form._file_types._changed()  # what the list does after a change
+    assert told == [form._file_types.selection] and form.profile().file_types == frozenset({"djvu", "epub", "mobi"})
+
+
+def test_the_words_typed_are_read_as_lists_for_the_texts_and_for_the_file_names():
+    form = ChannelForm(None, ())
+    form._words.set_text("sale\u060c free shipping; sale")
+    form._name.set_text("report, invoice")
+    profile = form.profile()
+    assert profile.text_words == ("sale", "free shipping") and profile.name_words == ("report", "invoice")
+    form._words.set_text(" , ;")
+    assert form.profile().text_words == ()
+
+
+def test_a_channel_that_cannot_be_one_is_flagged_and_explained_and_typing_clears_the_flag():
+    form = ChannelForm(None, ())
+    form._channel.set_text("not a channel!")
+    assert "does not look like" in form.problem() and form._channel.has_css_class("error")
+    form._channel.set_text("@news_channel")
+    assert not form._channel.has_css_class("error") and form.problem() is None
+
+
+def test_a_custom_range_that_ends_before_it_starts_is_explained():
+    form = ChannelForm(a_full_channel(), ())
+    form._first_day.set_date(date(2026, 2, 9))
+    assert form.problem() == "The first day is after the last day."
+    form._first_day.set_date(date(2026, 1, 3))
+    assert form.problem() is None
+    form._period.set_selected(0)  # all time: the days do not count
+    form._first_day.set_date(date(2026, 2, 9))
+    assert form.problem() is None
+
+
+# --- adding and editing a channel in its dialog ---
+
+def test_the_dialog_says_whether_it_adds_a_channel_or_edits_one():
+    assert ChannelDialog(None, (), lambda c: None, lambda c: None).get_title() == "Add Channel"
+    assert ChannelDialog(a_full_channel(), (), lambda c: None, lambda c: None).get_title() == "Edit Channel"
+
+
+def test_pressing_save_hands_over_the_channel_when_it_is_fine():
+    saved = []
+    dialog = ChannelDialog(None, (), lambda c: None, saved.append)
+    dialog.form._channel.set_text("@news_channel")
+    dialog.save_button.emit("clicked")
+    assert [c.channel for c in saved] == ["@news_channel"] and saved[0].enabled
+
+
+def test_a_channel_that_cannot_be_kept_is_not_handed_over_and_the_dialog_says_why():
+    saved = []
+    dialog = ChannelDialog(None, (), lambda c: None, saved.append)
+    dialog.form._channel.set_text("nope")
+    dialog.save()
+    assert saved == [] and dialog.form._channel.has_css_class("error")
+    refusing = ChannelDialog(None, (), lambda c: "That channel is already in the list.", saved.append)
+    refusing.form._channel.set_text("@news_channel")
+    refusing.save()
+    assert saved == []
+
+
+def test_editing_a_channel_keeps_its_id_and_whether_it_is_switched_on():
+    saved = []
+    channel = a_full_channel(enabled=False)
+    dialog = ChannelDialog(channel, (), lambda c: None, saved.append)
+    dialog.form._mode.set_selected(1)
+    dialog.save()
+    assert saved[0].id == channel.id and saved[0].enabled is False and saved[0].mode is SaveMode.TEXT
+
+
+# --- the list of channels in the tab ---
+
+def test_a_tab_without_channels_says_so_and_asks_to_add_one(make_tab):
     tab, _recorder = make_tab()
-    assert tab._text_filters.get_visible() and tab._filters.get_visible()  # text and files
-    tab._mode.set_selected(1)  # text only
-    assert tab._text_filters.get_visible() and not tab._filters.get_visible()
-    tab._mode.set_selected(2)  # files only
-    assert not tab._text_filters.get_visible() and tab._filters.get_visible()
+    assert tab.channels == [] and channel_rows(tab) == []
+    assert tab._empty_row.get_title() == "No channels yet" and tab._empty_row.get_parent() is not None
 
 
-def test_the_words_are_typed_in_the_part_of_the_form_for_the_texts(make_tab):
+def test_adding_a_channel_shows_it_with_what_is_saved_from_it_and_keeps_it_for_next_time(make_tab):
     tab, _recorder = make_tab()
-    assert tab._text_filters.get_title() == "Only some texts"
-    assert tab._words.get_title().startswith("Text has one of these words")
-    assert tab._name.get_title().startswith("File name has one of these words")
+    channel = add_channel(tab, "@news_channel", period="week", file_types=frozenset({"pdf"}))
+    [row] = channel_rows(tab)
+    assert row.get_title() == "@news_channel" and row.get_subtitle() == describe_profile(channel)
+    assert row.get_subtitle() == "Text and files · Last 7 days · pdf" and tab._empty_row.get_parent() is None
+    assert ChannelStore().load() == [channel]
+    again, _recorder = make_tab()
+    assert again.channels == [channel] and [r.get_title() for r in channel_rows(again)] == ["@news_channel"]
 
 
-def test_what_is_typed_is_read_as_a_list_of_words_and_phrases_for_what_it_limits(make_tab):
+def test_the_channels_stay_in_the_order_they_were_added_and_editing_one_keeps_its_place(make_tab):
     tab, _recorder = make_tab()
-    tab._channel.set_text("news_channel")
-    tab._words.set_text("sale\u060c free shipping; sale")
-    tab._name.set_text("report, invoice")
-    settings = tab._build_settings()
-    assert settings.text_words == ("sale", "free shipping") and settings.name_words == ("report", "invoice")
-    tab._mode.set_selected(1)  # text only: nothing to say about file names
-    assert tab._build_settings().text_words == ("sale", "free shipping") and tab._build_settings().name_words == ()
-    tab._mode.set_selected(2)  # files only: nothing to say about texts
-    assert tab._build_settings().text_words == () and tab._build_settings().name_words == ("report", "invoice")
+    first, second, third = (add_channel(tab, name) for name in ("@first_channel", "@second_channel", "@third_channel"))
+    tab._on_saved(second.with_(mode=SaveMode.TEXT))
+    assert [c.channel for c in tab.channels] == ["@first_channel", "@second_channel", "@third_channel"]
+    assert tab.channels[1].mode is SaveMode.TEXT and tab.channels[1].id == second.id
+    assert [r.get_title() for r in channel_rows(tab)] == [c.channel for c in tab.channels]
+    assert third.id == tab.channels[2].id and first.id == tab.channels[0].id
 
 
-def test_nothing_typed_means_no_limit(make_tab):
+def test_the_same_channel_cannot_be_in_the_list_twice_however_it_is_written(make_tab):
     tab, _recorder = make_tab()
-    tab._channel.set_text("news_channel")
-    tab._words.set_text(" , ;")
-    settings = tab._build_settings()
-    assert settings.text_words == () and settings.name_words == ()
+    existing = add_channel(tab, "@news_channel")
+    assert tab._validate(new_profile("t.me/news_channel")) == "That channel is already in the list."
+    assert tab._validate(new_profile("https://t.me/News_Channel")) is not None
+    assert tab._validate(existing.with_(mode=SaveMode.TEXT)) is None  # editing itself is fine
+    assert tab._validate(new_profile("@other_channel")) is None
 
 
-def test_a_run_saves_only_the_texts_with_the_words(make_tab, tmp_path):
-    messages = [
-        FakeMessage(id=1, text="Big SALE today"),
-        FakeMessage(id=2, text="Nothing special"),
-        FakeMessage(id=3, text="the sale ends"),
-    ]
-    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages)
-    tab._mode.set_selected(1)  # text only
-    tab._words.set_text("sale")
-    tab._action_button.emit("clicked")
-    assert pump(lambda: not tab.running)
-    written = (tmp_path / "news_channel" / "messages.txt").read_text(encoding="utf-8")
-    assert "Big SALE today" in written and "the sale ends" in written and "Nothing special" not in written
-    assert tab._results.stats.texts == 2
+def test_the_switch_of_a_channel_includes_it_or_not_and_is_remembered(make_tab):
+    tab, _recorder = make_tab()
+    add_channel(tab, "@first_channel")
+    add_channel(tab, "@second_channel")
+    rows = channel_rows(tab)
+    assert all(row.switch.get_active() for row in rows)
+    rows[1].switch.set_active(False)
+    assert [c.enabled for c in tab.channels] == [True, False]
+    assert [c.enabled for c in ChannelStore().load()] == [True, False]
+    again, _recorder = make_tab()
+    assert [row.switch.get_active() for row in channel_rows(again)] == [True, False]
+
+
+def test_removing_a_channel_asks_first_and_takes_it_off_the_list_for_good(make_tab):
+    tab, _recorder = make_tab()
+    keep, gone = add_channel(tab, "@keep_channel"), add_channel(tab, "@gone_channel")
+    channel_rows(tab)[1].remove_button.emit("clicked")
+    assert pump(lambda: isinstance(tab.get_root().get_visible_dialog(), Adw.AlertDialog))
+    dialog = tab.get_root().get_visible_dialog()
+    assert "@gone_channel" in dialog.get_heading() and len(tab.channels) == 2  # nothing happened yet
+    dialog.force_close()
+    tab._remove(gone.id)
+    assert tab.channels == [keep] and ChannelStore().load() == [keep] and len(channel_rows(tab)) == 1
+    tab._remove(keep.id)
+    assert tab.channels == [] and tab._empty_row.get_parent() is not None
+
+
+def test_the_add_button_opens_the_dialog_and_saving_it_adds_the_channel(make_tab):
+    tab, _recorder = make_tab()
+    tab._add_button.emit("clicked")
+    assert pump(lambda: isinstance(tab.get_root().get_visible_dialog(), ChannelDialog))
+    dialog = tab.get_root().get_visible_dialog()
+    assert dialog.get_title() == "Add Channel"
+    dialog.form._channel.set_text("@brand_new")
+    dialog.save()
+    assert [c.channel for c in tab.channels] == ["@brand_new"]
+
+
+def test_pressing_a_channel_opens_it_for_editing_and_saving_changes_it_in_place(make_tab):
+    tab, _recorder = make_tab()
+    channel = add_channel(tab, "@news_channel")
+    channel_rows(tab)[0].emit("activated")
+    assert pump(lambda: isinstance(tab.get_root().get_visible_dialog(), ChannelDialog))
+    dialog = tab.get_root().get_visible_dialog()
+    assert dialog.get_title() == "Edit Channel" and dialog.form._channel.get_text() == "@news_channel"
+    dialog.form._mode.set_selected(1)
+    dialog.save()
+    assert [(c.id, c.mode) for c in tab.channels] == [(channel.id, SaveMode.TEXT)]
+
+
+def test_the_file_types_the_user_added_are_kept_for_every_channel(make_tab):
+    tab, _recorder = make_tab()
+    tab._on_extras_changed(TypeSelection({"djvu"}, {"fb3"}))
+    assert AppConfig.load().telegram_extra_types == "djvu,fb3"
+    tab._open_dialog(None)
+    assert pump(lambda: isinstance(tab.get_root().get_visible_dialog(), ChannelDialog))
+    assert tab.get_root().get_visible_dialog().form._file_types.selection.extras == ("djvu", "fb3")
+
+
+def test_a_list_that_cannot_be_saved_is_said_and_stays_in_the_tab(make_tab):
+    class Refusing(ChannelStore):
+        def save(self, profiles):
+            raise OSError(28, "No space left on device")
+
+    recorder = Recorder()
+    tab = TelegramTab(recorder.host(), client_factory=lambda c: SignedInClient(), store=Refusing())
+    window = Adw.Window(content=tab)
+    window.present()
+    tab._on_saved(new_profile("@news_channel"))
+    assert "Could not save the list of channels: No space left on device" in recorder.toasts[-1]
+    assert len(channel_rows(tab)) == 1
+    window.destroy()
 
 
 # --- a run, from the button to the files ---
 
-def started_tab(make_tab, tmp_path, messages, **client_options):
+def started_tab(make_tab, tmp_path, messages, settings=None, **client_options):
+    """A tab signed in, saving to ``tmp_path``, with the channel ``@news_channel`` in its list."""
     sign_in_for_real()
     client = SignedInClient(messages)
     for name, value in client_options.items():
@@ -552,8 +627,21 @@ def started_tab(make_tab, tmp_path, messages, **client_options):
     tab, recorder = make_tab(client)
     assert pump(lambda: account_text(tab).startswith("Signed in as"))
     tab._on_folder_chosen(tmp_path)
-    tab._channel.set_text("@news_channel")
+    add_channel(tab, "@news_channel", **(settings or {}))
     return tab, recorder, client
+
+
+def test_start_with_no_channel_in_the_list_says_to_add_one(make_tab, tmp_path):
+    tab, recorder, _client = started_tab(make_tab, tmp_path, [])
+    tab._remove(tab.channels[0].id)
+    tab._action_button.emit("clicked")
+    assert recorder.toasts[-1] == "Add a channel first." and not tab.running
+
+
+def test_start_with_every_channel_switched_off_says_to_turn_one_on(make_tab, tmp_path):
+    tab, recorder, _client = started_tab(make_tab, tmp_path, [], {"enabled": False})
+    tab._action_button.emit("clicked")
+    assert recorder.toasts[-1] == "Turn on at least one channel first." and not tab.running
 
 
 def test_a_run_saves_the_text_and_the_files_and_the_tab_shows_how_it_went(make_tab, tmp_path):
@@ -563,12 +651,13 @@ def test_a_run_saves_the_text_and_the_files_and_the_tab_shows_how_it_went(make_t
     ]
     tab, recorder, _client = started_tab(make_tab, tmp_path, messages)
     tab._action_button.emit("clicked")
-    assert tab.running and tab._action_button.get_label() == "Stop" and not tab._form.get_sensitive()
+    assert tab.running and tab._action_button.get_label() == "Stop"
+    assert not tab._channel_group.get_sensitive() and not tab._folder_group.get_sensitive()  # nothing to change now
     assert pump(lambda: not tab.running)
     folder = tmp_path / "news_channel"
     assert sorted(path.name for path in (folder / "files").iterdir()) == ["photo_1.jpg", "report.pdf"]
     assert "first" in (folder / "messages.txt").read_text(encoding="utf-8")
-    assert tab._action_button.get_label() == "Start" and tab._form.get_sensitive()
+    assert tab._action_button.get_label() == "Start" and tab._channel_group.get_sensitive()
     assert tab._results.stats.files == 2 and tab._results.row_count == 2
     assert tab._results._status.get_text().startswith("Done · Messages 2 · Texts 2 · Files 2")
     assert tab._results._open_button.get_visible()
@@ -577,8 +666,8 @@ def test_a_run_saves_the_text_and_the_files_and_the_tab_shows_how_it_went(make_t
 
 
 def test_a_text_only_run_shows_no_file_counts_and_makes_no_files_folder(make_tab, tmp_path):
-    tab, _recorder, _client = started_tab(make_tab, tmp_path, [FakeMessage(id=1, text="hello", media=photo_media())])
-    tab._mode.set_selected(1)
+    messages = [FakeMessage(id=1, text="hello", media=photo_media())]
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages, {"mode": SaveMode.TEXT})
     tab._action_button.emit("clicked")
     assert pump(lambda: not tab.running)
     assert "Files" not in tab._results._status.get_text() and not (tmp_path / "news_channel" / "files").exists()
@@ -597,11 +686,19 @@ def test_a_run_ends_with_a_desktop_notification_when_the_user_asked_for_one(make
 
 def test_a_channel_telegram_does_not_know_ends_the_run_with_the_reason(make_tab, tmp_path):
     tab, _recorder, _client = started_tab(make_tab, tmp_path, [FakeMessage(id=1, text="hello")])
-    tab._channel.set_text("@no_such_channel")
+    tab._on_saved(tab.channels[0].with_(channel="@no_such_channel"))
     tab._action_button.emit("clicked")
     assert pump(lambda: not tab.running)
     status = tab._results._status.get_text()
     assert status.startswith("Stopped by an error") and "no channel called" in status
+
+
+def test_a_channel_that_is_not_a_channel_is_reported_when_its_turn_comes(make_tab, tmp_path):
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, [FakeMessage(id=1, text="hello")])
+    tab._on_saved(tab.channels[0].with_(channel="not a channel!"))
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert "does not look like" in tab._results._status.get_text()
 
 
 def test_the_stop_button_ends_a_run_and_keeps_what_was_saved(make_tab, tmp_path):
@@ -624,26 +721,236 @@ def test_closing_the_window_stops_a_run(make_tab, tmp_path):
     assert pump(lambda: not tab.running)
 
 
+# --- what is chosen for a channel reaches its run ---
+
+def test_a_run_saves_only_the_messages_of_the_chosen_days(make_tab, tmp_path):
+    # Midday and the evening of the days around the range, so that the result is the same in every time zone.
+    messages = [
+        FakeMessage(id=1, text="too early", date=datetime(2026, 1, 8, 12, tzinfo=timezone.utc)),
+        FakeMessage(id=2, text="inside", date=datetime(2026, 1, 10, 20, tzinfo=timezone.utc)),
+        FakeMessage(id=3, text="too late", date=datetime(2026, 1, 13, 12, tzinfo=timezone.utc)),
+    ]
+    period = {"period": "custom", "period_from": "2026-01-10", "period_to": "2026-01-11"}
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages, period)
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    written = (tmp_path / "news_channel" / "messages.txt").read_text(encoding="utf-8")
+    assert "inside" in written and "too early" not in written and "too late" not in written
+    assert tab._results.stats.messages == 1
+
+
+def test_a_run_saves_only_the_files_of_the_chosen_types(make_tab, tmp_path):
+    messages = [
+        FakeMessage(id=1, text="report", media=document_media("report.pdf", size=3)),
+        FakeMessage(id=2, text="holiday", media=document_media("holiday.mp4", size=4)),
+        FakeMessage(id=3, text="a book", media=document_media("book.epub", size=5)),
+    ]
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages, {"file_types": frozenset({"pdf", "epub"})})
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert sorted(path.name for path in (tmp_path / "news_channel" / "files").iterdir()) == ["book.epub", "report.pdf"]
+
+
+def test_a_run_saves_only_the_texts_with_the_words(make_tab, tmp_path):
+    messages = [
+        FakeMessage(id=1, text="Big SALE today"), FakeMessage(id=2, text="Nothing"), FakeMessage(id=3, text="sale"),
+    ]
+    only_sale = {"mode": SaveMode.TEXT, "text_words": ("sale",)}
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, messages, only_sale)
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    written = (tmp_path / "news_channel" / "messages.txt").read_text(encoding="utf-8")
+    assert "Big SALE today" in written and "Nothing" not in written and tab._results.stats.texts == 2
+
+
+# --- several channels, each with its own settings ---
+
+def several_channels(make_tab, tmp_path, channels, settings, **client_options):
+    """A tab with one channel in its list for every name of ``channels`` (``{name: messages}``)."""
+    sign_in_for_real()
+    client = ManyChannelsClient(channels)
+    for name, value in client_options.items():
+        setattr(client, name, value)
+    tab, recorder = make_tab(client)
+    assert pump(lambda: account_text(tab).startswith("Signed in as"))
+    tab._on_folder_chosen(tmp_path)
+    for name in channels:
+        add_channel(tab, f"@{name}", **settings.get(name, {}))
+    return tab, recorder, client
+
+
+def two_channels():
+    return {
+        "first_channel": [
+            FakeMessage(id=n, text=f"alpha {n}", media=document_media(f"a{n}.pdf", size=n)) for n in (1, 2)
+        ],
+        "second_channel": [
+            FakeMessage(id=n, text=f"beta {n}", media=document_media(f"b{n}.mp3", size=n)) for n in (1, 2)
+        ],
+    }
+
+
+def test_start_saves_every_channel_that_is_on_each_with_its_own_settings(make_tab, tmp_path):
+    settings = {
+        "first_channel": {"mode": SaveMode.TEXT, "text_words": ("alpha 2",)},
+        "second_channel": {"mode": SaveMode.FILES},
+    }
+    tab, _recorder, client = several_channels(make_tab, tmp_path, two_channels(), settings)
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    first = (tmp_path / "first_channel" / "messages.txt").read_text(encoding="utf-8")
+    assert "alpha 2" in first and "alpha 1" not in first and not (tmp_path / "first_channel" / "files").exists()
+    assert sorted(p.name for p in (tmp_path / "second_channel" / "files").iterdir()) == ["b1.mp3", "b2.mp3"]
+    assert client.opened == ["first_channel", "second_channel"]
+
+
+def test_the_tab_says_which_channel_is_under_way_and_ends_with_a_line_for_each(make_tab, tmp_path):
+    tab, _recorder, _client = several_channels(make_tab, tmp_path, two_channels(), {})
+    seen = []
+    original = tab._results.handle
+    tab._results.handle = lambda event: (seen.append(tab._results._status.get_text()), original(event))[1]
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert any(text.startswith("Channel 1 of 2 · @first_channel · ") for text in seen)
+    assert tab._results._status.get_text().startswith("2 channels: 2 done · Messages 4 · Texts 4 · Files 4")
+    lines = [row for row in tab._results._rows if row.get_title() in ("@first_channel", "@second_channel")]
+    assert len(lines) == 2 and all(row.get_subtitle().startswith("Done · ") for row in lines)
+    assert not tab._results._open_button.get_visible()  # each channel has its own button
+
+
+def test_each_channels_line_opens_the_folder_of_that_channel(make_tab, tmp_path):
+    tab, recorder, _client = several_channels(make_tab, tmp_path, two_channels(), {})
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    by_title = {row.get_title(): row for row in tab._results._rows if row.get_title().startswith("@")}
+    for title in ("@second_channel", "@first_channel"):
+        button = next(walk(by_title[title], Gtk.Button))
+        button.emit("clicked")
+    assert recorder.folders == [str(tmp_path / "second_channel"), str(tmp_path / "first_channel")]
+
+
+def test_the_rows_of_a_file_say_which_channel_they_belong_to_when_there_are_several(make_tab, tmp_path):
+    tab, _recorder, _client = several_channels(make_tab, tmp_path, two_channels(), {})
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    files = [row for row in tab._results._rows if row.get_title().endswith((".pdf", ".mp3"))]
+    assert len(files) == 4 and all(row.get_subtitle().startswith("@") for row in files)
+
+
+def test_only_the_channels_that_are_on_are_saved_and_the_one_pressed_runs_even_when_off(make_tab, tmp_path):
+    channels = {**two_channels(), "third_channel": two_channels()["first_channel"]}
+    tab, _recorder, client = several_channels(make_tab, tmp_path, channels, {})
+    tab._set_enabled(tab.channels[1].id, False)
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert client.opened == ["first_channel", "third_channel"]
+    channel_rows(tab)[1].run_button.emit("clicked")  # the one that is off, by its own button
+    assert tab.running and pump(lambda: not tab.running)
+    assert client.opened[-1] == "second_channel" and len(client.opened) == 3
+
+
+def test_a_channel_that_fails_does_not_stop_the_others_and_the_tab_says_how_many_did(make_tab, tmp_path):
+    channels = two_channels()
+    tab, _recorder, client = several_channels(make_tab, tmp_path, channels, {})
+    tab._on_saved(tab.channels[0].with_(channel="@missing_channel"))
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert tab._results._status.get_text().startswith("2 channels: 1 done, 1 failed")
+    failed = next(row for row in tab._results._rows if row.get_title() == "@missing_channel")
+    assert "no channel called" in failed.get_subtitle()
+    assert sorted(p.name for p in (tmp_path / "second_channel" / "files").iterdir()) == ["b1.mp3", "b2.mp3"]
+
+
+def test_stopping_a_run_of_several_channels_leaves_the_rest_not_started(make_tab, tmp_path):
+    channels = {name: [FakeMessage(id=n, text="x", media=document_media(f"f{n}.pdf", size=5)) for n in range(1, 30)]
+                for name in ("first_channel", "second_channel", "third_channel")}
+    tab, _recorder, client = several_channels(make_tab, tmp_path, channels, {}, download_delay=0.05)
+    tab._action_button.emit("clicked")
+    assert pump(lambda: tab._results.stats.files >= 1)
+    tab._action_button.emit("clicked")  # Stop
+    assert pump(lambda: not tab.running)
+    assert client.opened == ["first_channel"]
+    assert tab._results._status.get_text().startswith("3 channels: 1 stopped, 2 not started")
+    waiting = [r for r in tab._results._rows if r.get_title() in ("@second_channel", "@third_channel")]
+    assert len(waiting) == 2 and all(row.get_subtitle() == "Not started" for row in waiting)
+
+
+def test_the_notification_of_a_run_of_several_channels_says_how_they_ended(make_tab, tmp_path):
+    update_saved_config(notify_when_done=True)
+    tab, recorder, _client = several_channels(make_tab, tmp_path, two_channels(), {})
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    body = "Messages 4 · Texts 4 · Files 4 · Skipped 0 · Failed 0"
+    assert recorder.finished == [("KaramWS: 2 channels: 2 done", body)]
+
+
+def test_a_channel_goes_on_from_where_it_stopped_whatever_the_others_do(make_tab, tmp_path):
+    tab, _recorder, _client = several_channels(make_tab, tmp_path, two_channels(), {})
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    tab._action_button.emit("clicked")  # again: nothing is new
+    assert pump(lambda: not tab.running)
+    assert tab._results.stats.files == 0 and tab._results.stats.texts == 0
+
+
 # --- the results ---
 
+def fake_job(label="@news_channel", mode=SaveMode.BOTH, folder="/tmp/x/news_channel"):
+    settings = ArchiveSettings(label, mode, Path(folder) / "messages.txt", Path(folder) / "files")
+    return BatchJob("id", label, lambda: settings), settings
+
+
 def test_the_results_list_keeps_only_the_latest_rows_and_the_counts_are_always_current():
-    results = TelegramResults(on_open_folder=lambda: None)
-    results.start(SaveMode.FILES)
+    results = TelegramResults(on_open_folder=lambda folder: None)
+    job, settings = fake_job(mode=SaveMode.FILES)
+    results.start(1)
+    results.handle(BatchEvent(BatchEventKind.STARTED, 0, 1, job, settings))
     for number in range(1, 351):
-        results.handle(ArchiveEvent(EventKind.SAVED, f"file{number}.pdf", "1.0 KB", ArchiveStats(files=number)))
-    results.handle(ArchiveEvent(EventKind.PROGRESS, stats=ArchiveStats(messages=500, files=350)))
+        event = ArchiveEvent(EventKind.SAVED, f"file{number}.pdf", "1.0 KB", ArchiveStats(files=number))
+        results.handle(BatchEvent(BatchEventKind.EVENT, 0, 1, job, settings, event=event))
+    progress = ArchiveEvent(EventKind.PROGRESS, stats=ArchiveStats(messages=500, files=350))
+    results.handle(BatchEvent(BatchEventKind.EVENT, 0, 1, job, settings, event=progress))
     assert results.row_count == 300 and results.stats.messages == 500
     assert "Messages 500" in results._status.get_text() and "Files 350" in results._status.get_text()
 
 
-def test_starting_again_clears_the_old_rows():
-    results = TelegramResults(on_open_folder=lambda: None)
-    results.start(SaveMode.BOTH)
-    results.handle(ArchiveEvent(EventKind.FAILED, "a.pdf", "disk full", ArchiveStats(failed=1)))
-    assert results.row_count == 1
-    results.start(SaveMode.BOTH)
+def test_starting_again_clears_the_old_rows_and_counts():
+    results = TelegramResults(on_open_folder=lambda folder: None)
+    job, settings = fake_job()
+    results.start(1)
+    failure = ArchiveEvent(EventKind.FAILED, "a.pdf", "disk full", ArchiveStats(failed=1))
+    results.handle(BatchEvent(BatchEventKind.EVENT, 0, 1, job, settings, event=failure))
+    assert results.row_count == 1 and results.stats.failed == 1
+    results.start(3)
     assert results.row_count == 0 and results.stats == ArchiveStats()
 
+
+def test_the_counts_of_several_channels_are_added_up():
+    results = TelegramResults(on_open_folder=lambda folder: None)
+    first, first_settings = fake_job("@first_channel")
+    second, second_settings = fake_job("@second_channel", folder="/tmp/x/second_channel")
+    results.start(2)
+    for index, (job, settings, count) in enumerate(((first, first_settings, 3), (second, second_settings, 5))):
+        results.handle(BatchEvent(BatchEventKind.STARTED, index, 2, job, settings))
+        assert results._status.get_text().startswith(f"Channel {index + 1} of 2 · {job.label} · ")
+        stats = ArchiveStats(messages=count, texts=count)
+        progress = ArchiveEvent(EventKind.PROGRESS, stats=stats)
+        results.handle(BatchEvent(BatchEventKind.EVENT, index, 2, job, settings, event=progress))
+        assert results.stats.messages == sum((3, 5)[: index + 1])
+        done = ArchiveResult(Outcome.DONE, stats)
+        results.handle(BatchEvent(BatchEventKind.FINISHED, index, 2, job, settings, result=done))
+    assert results.stats.texts == 8 and results.row_count == 2
+
+
+def test_a_channel_that_never_said_how_it_ended_gets_its_line_when_the_run_is_over():
+    results = TelegramResults(on_open_folder=lambda folder: None)
+    job, _settings = fake_job("@first_channel")
+    other, _other_settings = fake_job("@second_channel")
+    results.start(2)
+    failed = ArchiveResult(Outcome.FAILED, ArchiveStats(), "You are not signed in to Telegram.")
+    results.finish([JobResult(job, failed, True), JobResult(other, failed, True)])
+    assert results.row_count == 2 and results._status.get_text().startswith("2 channels: 2 failed")
+    assert not results._spinner.get_visible()
 
 # --- signing in ---
 

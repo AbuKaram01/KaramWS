@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 AbuKaram01
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Runs one archive of a channel on the Telegram thread and reports back on the GTK main loop."""
+"""Runs the archive of one or more channels on the Telegram thread and reports back on the GTK main loop."""
 
 import asyncio
 from collections.abc import Callable
 
-from ..telegram import ArchiveEvent, Archiver, ArchiveResult, ArchiveSettings, ArchiveStats, Outcome
+from ..telegram import ArchiveResult, ArchiveStats, Outcome
+from ..telegram.batch import NOT_STARTED, BatchEvent, BatchJob, JobResult, run_batch
 from ..telegram.client import new_client, state_dir
 from ..telegram.credentials import Credentials
 from ..telegram.problems import describe_error
@@ -15,19 +16,20 @@ from ..telegram.state import StateStore
 from .dispatch import run_on_main_thread
 
 
-class ArchiveWorker:
-    """One run. ``on_event`` gets every event and ``on_finished`` the result, both on the main thread."""
+class BatchWorker:
+    """One run of the ``jobs``, one channel after the other. ``on_event`` gets every ``BatchEvent`` and
+    ``on_finished`` the result of every job, both on the main thread."""
 
     def __init__(
         self,
         credentials: Credentials,
-        settings: ArchiveSettings,
-        on_event: Callable[[ArchiveEvent], None],
-        on_finished: Callable[[ArchiveResult], None],
+        jobs: list[BatchJob],
+        on_event: Callable[[BatchEvent], None],
+        on_finished: Callable[[list[JobResult]], None],
         client_factory: Callable[[Credentials], object] = new_client,
     ):
         self._credentials = credentials
-        self._settings = settings
+        self._jobs = jobs
         self._on_event = on_event
         self._on_finished = on_finished
         self._client_factory = client_factory
@@ -40,40 +42,46 @@ class ArchiveWorker:
         self._thread.submit(self._run()).add_done_callback(self._deliver)
 
     def _deliver(self, future) -> None:
-        """Hand the result to the main thread, whatever way the run ended (it can have been cancelled)."""
+        """Hand the results to the main thread, whatever way the run ended (it can have been cancelled)."""
         try:
-            result = future.result()
+            results = future.result()
         except BaseException:  # noqa: BLE001 - nothing may keep the window waiting for a result
-            result = None
-        run_on_main_thread(self._finish, result)
+            results = None
+        run_on_main_thread(self._finish, results)
 
     def cancel(self) -> None:
-        """Ask the run to stop: the downloads under way are cancelled and what was saved stays saved."""
+        """Ask the run to stop: the downloads under way are cancelled, what was saved stays saved, and the channels
+        that have not had their turn are left alone."""
         self.cancelled = True
         if self._thread is not None:
             self._thread.call_soon(self._stop.set)
 
-    async def _run(self) -> ArchiveResult:
+    async def _run(self) -> list[JobResult]:
         client = self._client_factory(self._credentials)
         try:
             await client.connect()
             if not await client.is_user_authorized():
-                return ArchiveResult(Outcome.FAILED, ArchiveStats(), "You are not signed in to Telegram.")
-            archiver = Archiver(
-                client, self._settings, StateStore(state_dir()), self._emit, self._stop,
-            )
-            return await archiver.run()
-        except Exception as error:  # the archiver reports what it understands; this is for what happens around it
-            return ArchiveResult(Outcome.FAILED, ArchiveStats(), describe_error(error))
+                return self._all(Outcome.FAILED, "You are not signed in to Telegram.")
+            return await run_batch(client, self._jobs, StateStore(state_dir()), self._emit, self._stop)
+        except Exception as error:  # run_batch reports what each channel meets; this is for what is around it
+            return self._all(Outcome.FAILED, describe_error(error))
         finally:
             await client.disconnect()
 
-    def _emit(self, event: ArchiveEvent) -> None:
+    def _all(self, outcome: Outcome, reason: str) -> list[JobResult]:
+        """The same ending for every job: the run could not even begin."""
+        return [JobResult(job, ArchiveResult(outcome, ArchiveStats(), reason), started=True) for job in self._jobs]
+
+    def _emit(self, event: BatchEvent) -> None:
         run_on_main_thread(self._on_event, event)
 
-    def _finish(self, result: ArchiveResult | None) -> None:
+    def _finish(self, results: list[JobResult] | None) -> None:
         if self._thread is not None:
             self._thread.close()
             self._thread = None
-        self._on_finished(result or ArchiveResult(Outcome.STOPPED, ArchiveStats()))
-
+        if results is None:  # cancelled before it could say anything
+            results = [
+                JobResult(job, ArchiveResult(Outcome.STOPPED, ArchiveStats(), NOT_STARTED), started=False)
+                for job in self._jobs
+            ]
+        self._on_finished(results)
