@@ -60,13 +60,18 @@ def format_when(iso_time: str) -> str:
         return iso_time
 
 
+def outcome_label(outcome: str) -> str:
+    """What follows the counts of a job in the history when it did not end well (nothing when it did)."""
+    return _OUTCOME_LABELS.get(outcome, "")
+
+
 def describe_history_entry(entry: HistoryEntry) -> EventRow:
     """The row of a finished job in the history: its first link, how many there were, when and how it went."""
     counts = Counter({
         ScrapeStatus.SAVED: entry.saved, ScrapeStatus.SKIPPED: entry.skipped, ScrapeStatus.FAILED: entry.failed,
     })
     links = f"{len(entry.urls)} links · " if len(entry.urls) > 1 else ""
-    subtitle = f"{links}{format_when(entry.started_at)} · {summarize(counts)}{_OUTCOME_LABELS.get(entry.outcome, '')}"
+    subtitle = f"{links}{format_when(entry.started_at)} · {summarize(counts)}{outcome_label(entry.outcome)}"
     return EventRow(entry.urls[0], subtitle, _OUTCOME_ICONS.get(entry.outcome, _OUTCOME_ICONS["done"]))
 
 

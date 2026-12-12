@@ -161,6 +161,18 @@ class ChannelStore:
             pass
 
 
+def chosen_settings(profile: ChannelProfile) -> dict:
+    """What was chosen for a channel (everything but who it is and whether Start includes it), as it is kept in a
+    file: the history keeps this much of a run, so that the channel can be set up the same way again."""
+    return {name: value for name, value in _saved(profile).items() if name not in ("id", "channel", "enabled")}
+
+
+def profile_from_settings(channel: str, settings: dict) -> ChannelProfile:
+    """A channel to add with the choices of ``chosen_settings``. Its id is empty: it is not in the list yet."""
+    profile = _profile_from({**settings, "channel": channel}) or ChannelProfile(id="", channel=channel)
+    return profile.with_(id="", enabled=True)
+
+
 def _saved(profile: ChannelProfile) -> dict:
     return {
         "id": profile.id,

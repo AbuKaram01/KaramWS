@@ -11,6 +11,7 @@ from pathlib import Path
 from gi.repository import Adw, Gtk
 
 from ...config import AppConfig, update_saved_config
+from ...core.history import HistoryStore, TelegramHistoryEntry
 from ...telegram.auth import Account, current_account, sign_out
 from ...telegram import SaveMode
 from ...telegram.batch import BatchJob, JobResult
@@ -18,6 +19,7 @@ from ...telegram.channels import ChannelProfile, ChannelStore, same_channel, set
 from ...telegram.client import has_session, new_client
 from ...telegram.credentials import Credentials, load_credentials
 from ...telegram.formats import TypeSelection, join_types, split_types
+from ...telegram.history import history_entry, profile_from_entry
 from ...telegram.problems import describe_error
 from ...telegram.runner import AsyncThread
 from ..channel_form import ChannelDialog
@@ -40,7 +42,8 @@ class TelegramTab(Adw.Bin):
     """Saves the messages and files of the channels in its list, one after the other.
 
     ``client_factory`` makes the Telegram client from the credentials; tests pass a fake one, and a ``store`` that
-    keeps the list somewhere else.
+    keeps the list somewhere else. Every channel that ends is recorded in ``history`` (when there is one and the user
+    keeps a history), and ``on_history_recorded`` is told when something was.
     """
 
     def __init__(
@@ -48,11 +51,16 @@ class TelegramTab(Adw.Bin):
         host: Host,
         client_factory: Callable[[Credentials], object] = new_client,
         store: ChannelStore | None = None,
+        history: HistoryStore | None = None,
+        on_history_recorded: Callable[[], None] = lambda: None,
     ):
         super().__init__()
         self._host = host
         self._client_factory = client_factory
         self._store = store or ChannelStore()
+        self._history = history
+        self._on_history_recorded = on_history_recorded
+        self._running: dict[str, ChannelProfile] = {}  # the channels of the run under way, as they were at its start
         self._channels: list[ChannelProfile] = self._store.load()
         self._worker: BatchWorker | None = None
         self._busy_account = False
@@ -332,6 +340,7 @@ class TelegramTab(Adw.Bin):
             return
         folder = self._output_dir
         jobs = [BatchJob(profile.id, profile.channel, self._preparer(profile, folder)) for profile in profiles]
+        self._running = {profile.id: profile for profile in profiles}
         self._lock(True)
         self._results.start(len(jobs))
         show_stop(self._action_button)
@@ -364,6 +373,7 @@ class TelegramTab(Adw.Bin):
         self._lock(False)
         show_start(self._action_button)
         self._results.finish(results)
+        self._record_in_history(results)
         if AppConfig.load().notify_when_done:
             if len(results) == 1:
                 mode = results[0].settings.mode if results[0].settings is not None else SaveMode.BOTH
@@ -371,6 +381,34 @@ class TelegramTab(Adw.Bin):
             else:
                 self._host.notify_finished(*batch_notification(results))
         self.refresh_account()  # a failure may have ended the session
+
+    def _record_in_history(self, results: list[JobResult]) -> None:
+        """Keep a line of the history for each channel that did something, if the user keeps a history."""
+        config = AppConfig.load()
+        if self._history is None or not config.history_enabled:
+            return
+        recorded = False
+        for job in results:
+            profile = self._running.get(job.job.profile_id)
+            entry = history_entry(profile, job) if profile is not None else None
+            if entry is not None:
+                self._history.add(entry, config.history_keep)
+                recorded = True
+        if recorded:
+            self._on_history_recorded()
+
+    def use_history_entry(self, entry: TelegramHistoryEntry) -> bool:
+        """Open the channel of an entry of the history with the settings it was run with: for editing when the channel
+        is in the list already, for adding when it is not. Not while a run is under way."""
+        if self._worker is not None:
+            self._host.notify("Wait for the current job to finish.")
+            return False
+        profile = profile_from_entry(entry)
+        listed = next((other for other in self._channels if same_channel(other.channel, profile.channel)), None)
+        if listed is not None:
+            profile = profile.with_(id=listed.id, channel=listed.channel, enabled=listed.enabled)
+        self._open_dialog(profile)
+        return True
 
     def _open_folder(self, folder: str) -> None:
         self._host.open_folder(folder)

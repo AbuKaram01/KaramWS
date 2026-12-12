@@ -5,7 +5,7 @@
 
 import json
 
-from karamws.core.history import HistoryStore, new_entry
+from karamws.core.history import HistoryStore, TelegramHistoryEntry, new_entry, new_telegram_entry
 
 
 def entry(*urls: str, saved: int = 1, outcome: str = "done"):
@@ -96,3 +96,85 @@ def test_entries_without_a_usable_list_of_links_are_skipped(tmp_path):
         {**good.__dict__, "urls": ["https://x.com/", 5]},
     ]))
     assert [e.id for e in HistoryStore(path).entries()] == [good.id]
+
+
+# --- the runs of Telegram channels in the same history ---
+
+def channel_entry(channel="@news_channel", outcome="done", counts=(10, 4, 3, 1, 0), **settings):
+    return new_telegram_entry(channel, "/tmp/out/news_channel", outcome, counts, {"mode": "both", **settings})
+
+
+def at(entry, moment):
+    object.__setattr__(entry, "started_at", f"2026-01-{moment:02d}T10:00:00+00:00")
+    return entry
+
+
+def test_the_run_of_a_channel_is_kept_with_what_was_counted_and_how_it_was_set_up(tmp_path):
+    store = HistoryStore(tmp_path / "history.json")
+    entry = channel_entry(
+        "@أخبار_القناة", "stopped", (10, 4, 3, 1, 2), period="week", file_types=["pdf", "mp4"], text_words=["خصم"],
+    )
+    store.add(entry, keep=10)
+    [loaded] = store.entries()
+    assert isinstance(loaded, TelegramHistoryEntry) and loaded == entry
+    assert (loaded.messages, loaded.texts, loaded.files, loaded.skipped, loaded.failed) == (10, 4, 3, 1, 2)
+    assert loaded.settings == {"mode": "both", "period": "week", "file_types": ["pdf", "mp4"], "text_words": ["خصم"]}
+    assert "خصم" in (tmp_path / "history.json").read_text(encoding="utf-8")  # readable, not escaped
+
+
+def test_the_file_tells_a_channel_from_a_job_of_articles_and_the_old_entries_do_not_change(tmp_path):
+    store = HistoryStore(tmp_path / "history.json")
+    store.add(entry("https://a.com/"), keep=10)
+    store.add(channel_entry(), keep=10)
+    saved = json.loads((tmp_path / "history.json").read_text(encoding="utf-8"))
+    assert [item.get("kind") for item in saved] == ["telegram", None]  # an article job has no kind, as ever
+    assert "urls" in saved[1] and "channel" in saved[0]
+
+
+def test_articles_and_channels_share_one_list_newest_first_and_one_limit(tmp_path):
+    store = HistoryStore(tmp_path / "history.json")
+    items = [
+        at(entry("https://a.com/1"), 1), at(channel_entry("@first_channel"), 2), at(entry("https://a.com/3"), 3),
+        at(channel_entry("@second_channel"), 4),
+    ]
+    for item in items:
+        store.add(item, keep=3)
+    kept = store.entries()
+    names = [getattr(e, "channel", None) or e.urls[0] for e in kept]
+    assert names == ["@second_channel", "https://a.com/3", "@first_channel"]
+
+
+def test_a_channel_can_be_forgotten_and_the_history_cleared_with_both_kinds_in_it(tmp_path):
+    store = HistoryStore(tmp_path / "history.json")
+    keep, drop = at(entry("https://keep.com/"), 1), at(channel_entry(), 2)
+    store.add(keep, 10)
+    store.add(drop, 10)
+    store.delete(drop.id)
+    assert store.entries() == [keep]
+    store.add(channel_entry("@other_channel"), 10)
+    store.clear()
+    assert store.entries() == []
+
+
+def test_a_history_from_before_telegram_was_recorded_is_still_read_and_goes_on_growing(tmp_path):
+    path = tmp_path / "history.json"
+    old = entry("https://a.com/1")
+    path.write_text(json.dumps([{**old.__dict__, "urls": list(old.urls)}]), encoding="utf-8")
+    store = HistoryStore(path)
+    assert store.entries() == [old]
+    store.add(channel_entry(), 10)
+    assert len(store.entries()) == 2
+
+
+def test_channel_entries_that_are_not_valid_are_skipped_and_the_others_stay(tmp_path):
+    good = channel_entry()
+    path = tmp_path / "history.json"
+    saved = {"kind": "telegram", **good.__dict__}
+    broken = [
+        {**saved, "channel": ""}, {**saved, "channel": 5}, {**saved, "files": True}, {**saved, "texts": "3"},
+        {**saved, "settings": "both"}, {**saved, "unknown": 1}, {k: v for k, v in saved.items() if k != "id"},
+        {**saved, "kind": "something else"},
+    ]
+    path.write_text(json.dumps([saved, *broken]), encoding="utf-8")
+    assert HistoryStore(path).entries() == [good]
+

@@ -18,7 +18,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from karamws import APP_ID  # noqa: E402
 from karamws.config import AppConfig, update_saved_config  # noqa: E402
-from karamws.core.history import new_entry  # noqa: E402
+from karamws.core.history import HistoryStore, TelegramHistoryEntry, new_entry, new_telegram_entry  # noqa: E402
+from karamws.gui.history_dialog import HistoryDialog  # noqa: E402
+from karamws.gui.telegram_presentation import describe_telegram_entry, telegram_entry_tooltip  # noqa: E402
 from karamws.gui.application import Application  # noqa: E402
 from karamws.gui.channel_form import ChannelDialog, ChannelForm  # noqa: E402
 from karamws.gui.channel_list import ChannelRow  # noqa: E402
@@ -33,6 +35,7 @@ from karamws.telegram import ArchiveEvent, ArchiveResult, ArchiveSettings, Archi
 from karamws.telegram import Outcome, SaveMode  # noqa: E402
 from karamws.telegram.batch import BatchEvent, BatchEventKind, BatchJob, JobResult  # noqa: E402
 from karamws.telegram.channels import ChannelStore, describe_profile, new_profile  # noqa: E402
+from karamws.telegram.history import profile_from_entry  # noqa: E402
 from karamws.telegram.client import session_files  # noqa: E402
 from karamws.telegram.formats import ALL_FORMATS, GROUPS, TypeSelection  # noqa: E402
 from karamws.telegram.period import CHOICES  # noqa: E402
@@ -103,9 +106,12 @@ def make_tab():
     """A Telegram tab in a window of its own, given a fake client; returns (tab, recorder)."""
     windows = []
 
-    def make(client=None):
+    def make(client=None, history=None, on_recorded=lambda: None):
         recorder = Recorder()
-        tab = TelegramTab(recorder.host(), client_factory=lambda credentials: client or SignedInClient())
+        tab = TelegramTab(
+            recorder.host(), client_factory=lambda credentials: client or SignedInClient(), history=history,
+            on_history_recorded=on_recorded,
+        )
         window = Adw.Window(content=tab, default_width=520, default_height=700)
         window.present()
         windows.append(window)
@@ -1174,6 +1180,24 @@ def test_using_an_entry_of_the_history_shows_the_articles_tab(make_window, tmp_p
     assert window.visible_tab == ARTICLES_TAB and window._articles._form.links == ("https://a.com/1", "https://b.com/2")
 
 
+def test_using_a_channels_run_from_the_history_shows_the_telegram_tab_with_the_channel_open(make_window):
+    _app, window = make_window()
+    assert window.visible_tab == ARTICLES_TAB
+    entry = new_telegram_entry("@news_channel", "/data/news_channel", "done", (3, 2, 1, 0, 0), {"mode": "text"})
+    assert window._use_history_entry(entry) is True
+    assert window.visible_tab == TELEGRAM_TAB
+    assert pump(lambda: isinstance(window.get_visible_dialog(), ChannelDialog))
+    dialog = window.get_visible_dialog()
+    assert dialog.get_title() == "Add Channel" and dialog.form._channel.get_text() == "@news_channel"
+    assert dialog.form.profile().mode is SaveMode.TEXT
+
+
+def test_the_window_gives_the_telegram_tab_the_history_and_tells_the_history_dialog_when_it_grows(make_window):
+    _app, window = make_window()
+    assert window._telegram._history is not None
+    assert window._telegram._on_history_recorded == window._refresh_history_dialog
+
+
 def test_the_main_menu_is_still_the_same_for_both_tabs(make_window):
     _app, window = make_window()
     header = next(walk(window, Adw.HeaderBar))
@@ -1235,3 +1259,186 @@ def test_how_a_run_ended_is_told_in_one_line_and_in_the_notification():
     assert [finish_headline(result) for result in (done, stopped)] == ["Done", "Stopped"]
     assert finish_headline(failed) == "Stopped by an error: Could not reach Telegram. Check the internet connection."
     assert finish_notification(done, SaveMode.TEXT) == ("KaramWS: Done", "Messages 3 · Texts 3")
+
+
+# --- the history of the runs of channels ---
+
+def entry_of(channel="@news_channel", outcome="done", counts=(10, 4, 3, 1, 0), **settings):
+    return new_telegram_entry(channel, "/data/news_channel", outcome, counts, {"mode": "both", **settings})
+
+
+def test_a_channels_run_reads_in_the_history_with_the_channel_the_counts_and_how_it_ended():
+    row = describe_telegram_entry(entry_of(counts=(10, 4, 3, 1, 0)))
+    assert row.title == "@news_channel" and row.icon_name == "mail-send-symbolic"
+    assert row.subtitle.endswith("Messages 10 · Texts 4 · Files 3 · Skipped 1 · Failed 0")
+    assert describe_telegram_entry(entry_of(outcome="stopped")).subtitle.endswith(" · Stopped")
+    assert describe_telegram_entry(entry_of(outcome="error")).subtitle.endswith(" · Stopped by an error")
+
+
+def test_the_counts_of_a_run_are_the_ones_its_mode_saves():
+    text = describe_telegram_entry(entry_of(mode="text", counts=(10, 4, 0, 0, 0)))
+    assert "Files" not in text.subtitle and "Texts 4" in text.subtitle
+    files = describe_telegram_entry(entry_of(mode="files", counts=(10, 0, 3, 1, 0)))
+    assert "Texts" not in files.subtitle and "Files 3" in files.subtitle
+
+
+def test_the_mouse_over_a_channels_run_shows_the_channel_how_it_was_set_up_and_its_folder():
+    entry = entry_of(period="week", file_types=["pdf"], text_words=["sale"])
+    assert telegram_entry_tooltip(entry).splitlines() == [
+        "@news_channel", "Text and files · Last 7 days · pdf · words: sale", "/data/news_channel",
+    ]
+
+
+def test_the_history_shows_channels_and_article_jobs_together_each_with_its_own_wording(tmp_path):
+    store = HistoryStore(tmp_path / "history.json")
+    store.add(new_entry(("https://a.com/1",), "/data/articles", 1, 0, 0, "done"), 10)
+    store.add(entry_of(), 10)
+    used, opened = [], []
+    dialog = HistoryDialog(store, lambda entry: used.append(entry) or True, opened.append)
+    rows = list(dialog._rows)
+    assert [row.get_title() for row in rows] == ["@news_channel", "https://a.com/1"]
+    channel_tips = [button.get_tooltip_text() for button in walk(rows[0], Gtk.Button)]
+    article_tips = [button.get_tooltip_text() for button in walk(rows[1], Gtk.Button)]
+    assert "Use these settings again" in channel_tips and "Use these links again" in article_tips
+    assert rows[0].get_subtitle_lines() == 2  # the counts and how it ended do not fit in one line
+    assert rows[0].get_tooltip_text().splitlines()[0] == "@news_channel"
+
+
+def test_the_buttons_of_a_channels_row_use_it_again_open_its_folder_and_forget_it(tmp_path):
+    store = HistoryStore(tmp_path / "history.json")
+    entry = entry_of()
+    store.add(entry, 10)
+    used, opened = [], []
+    dialog = HistoryDialog(store, lambda e: used.append(e) or True, opened.append)
+    [row] = dialog._rows
+    by_tip = {button.get_tooltip_text(): button for button in walk(row, Gtk.Button)}
+    by_tip["Use these settings again"].emit("clicked")
+    assert used == [entry]
+    open_tip = next(tip for tip in by_tip if tip and "folder" in tip.lower())
+    by_tip[open_tip].emit("clicked")
+    assert opened == ["/data/news_channel"]
+    by_tip[next(tip for tip in by_tip if tip and tip.startswith("Remove"))].emit("clicked")
+    assert store.entries() == []
+
+
+def a_history_tab(make_tab, tmp_path, channels, settings=None, **client_options):
+    """A signed-in tab with a history to record in; returns it with the tab, the history and what it was told."""
+    history = HistoryStore(tmp_path / "history.json")
+    told = []
+    sign_in_for_real()
+    client = ManyChannelsClient(channels)
+    for name, value in client_options.items():
+        setattr(client, name, value)
+    tab, recorder = make_tab(client, history, lambda: told.append(1))
+    assert pump(lambda: account_text(tab).startswith("Signed in as"))
+    tab._on_folder_chosen(tmp_path / "saved")
+    for name in channels:
+        add_channel(tab, f"@{name}", **(settings or {}).get(name, {}))
+    return tab, history, told
+
+
+def test_every_channel_that_did_something_is_recorded_with_how_it_was_set_up(make_tab, tmp_path):
+    channels = two_channels()
+    settings = {"first_channel": {"mode": SaveMode.TEXT, "period": "all", "text_words": ("alpha",)}}
+    tab, history, told = a_history_tab(make_tab, tmp_path, channels, settings)
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    newest, older = history.entries()
+    assert (older.channel, newest.channel) == ("@first_channel", "@second_channel")  # the last one is the newest
+    assert older.settings["mode"] == "text" and older.settings["text_words"] == ["alpha"]
+    assert (older.messages, older.texts, older.files) == (2, 2, 0) and older.outcome == "done"
+    assert older.output_dir == str(tmp_path / "saved" / "first_channel") and told == [1]  # told once for the run
+
+
+def test_a_channel_that_found_nothing_to_do_is_not_recorded(make_tab, tmp_path):
+    tab, history, told = a_history_tab(make_tab, tmp_path, two_channels(), {
+        "first_channel": {"period": "custom", "period_from": "2020-01-01", "period_to": "2020-01-02"},
+        "second_channel": {"period": "custom", "period_from": "2020-01-01", "period_to": "2020-01-02"},
+    })
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert history.entries() == [] and told == []
+
+
+def test_a_channel_that_failed_before_counting_anything_is_not_recorded_but_the_others_are(make_tab, tmp_path):
+    tab, history, _told = a_history_tab(make_tab, tmp_path, two_channels())
+    tab._on_saved(tab.channels[0].with_(channel="@missing_channel"))
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert [entry.channel for entry in history.entries()] == ["@second_channel"]
+
+
+def test_a_run_that_was_stopped_is_recorded_as_stopped(make_tab, tmp_path):
+    many = [FakeMessage(id=n, text="x", media=document_media(f"f{n}.pdf", size=5)) for n in range(1, 30)]
+    channels = {"first_channel": many}
+    tab, history, _told = a_history_tab(make_tab, tmp_path, channels, download_delay=0.05)
+    tab._action_button.emit("clicked")
+    assert pump(lambda: tab._results.stats.files >= 1)
+    tab._action_button.emit("clicked")  # Stop
+    assert pump(lambda: not tab.running)
+    assert [entry.outcome for entry in history.entries()] == ["stopped"]
+
+
+def test_nothing_is_recorded_when_the_user_keeps_no_history_and_the_limit_is_shared(make_tab, tmp_path):
+    update_saved_config(history_enabled=False)
+    tab, history, told = a_history_tab(make_tab, tmp_path, two_channels())
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    assert history.entries() == [] and told == []
+    update_saved_config(history_enabled=True, history_limit=10)  # the smallest history there can be
+    for number in range(10):
+        history.add(new_entry((f"https://a.com/{number}",), "/data/articles", 1, 0, 0, "done"), 10)
+    for channel in tab.channels:
+        tab._on_saved(channel.with_(resume=False))  # save it all again: the first run already did what there was
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running)
+    kept = history.entries()
+    assert len(kept) == 10  # the two channels took the place of the two oldest article jobs
+    assert [isinstance(entry, TelegramHistoryEntry) for entry in kept] == [True, True] + [False] * 8
+
+
+def test_a_tab_without_a_history_runs_all_the_same(make_tab, tmp_path):
+    tab, _recorder, _client = started_tab(make_tab, tmp_path, [FakeMessage(id=1, text="hello")])
+    tab._action_button.emit("clicked")
+    assert pump(lambda: not tab.running) and tab._results.stats.texts == 1
+
+
+def test_using_a_run_again_adds_its_channel_with_the_settings_it_had(make_tab):
+    tab, _recorder = make_tab()
+    entry = entry_of("@brand_new", period="week", file_types=["pdf"], text_words=["sale"], resume=False)
+    assert tab.use_history_entry(entry) is True
+    assert pump(lambda: isinstance(tab.get_root().get_visible_dialog(), ChannelDialog))
+    dialog = tab.get_root().get_visible_dialog()
+    assert dialog.get_title() == "Add Channel"  # it is not in the list yet
+    shown, wanted = dialog.form.profile(), profile_from_entry(entry)
+    assert (shown.channel, shown.mode, shown.period, shown.file_types, shown.text_words, shown.resume) == (
+        wanted.channel, wanted.mode, wanted.period, wanted.file_types, wanted.text_words, wanted.resume,
+    )
+    assert shown.id and shown.enabled  # a channel of its own, switched on
+    dialog.save()
+    assert [(c.channel, c.period, c.resume) for c in tab.channels] == [("@brand_new", "week", False)]
+
+
+def test_using_a_run_again_edits_the_channel_that_is_in_the_list_and_keeps_its_place_and_switch(make_tab):
+    tab, _recorder = make_tab()
+    first = add_channel(tab, "@first_channel", enabled=False)
+    add_channel(tab, "@news_channel", mode=SaveMode.TEXT)
+    entry = entry_of("t.me/first_channel", period="month", mode="files")  # another way of writing the same channel
+    assert tab.use_history_entry(entry)
+    assert pump(lambda: isinstance(tab.get_root().get_visible_dialog(), ChannelDialog))
+    dialog = tab.get_root().get_visible_dialog()
+    assert dialog.get_title() == "Edit Channel" and dialog.form._channel.get_text() == "@first_channel"
+    dialog.save()
+    assert [c.id for c in tab.channels][0] == first.id and tab.channels[0].period == "month"
+    assert tab.channels[0].mode is SaveMode.FILES and tab.channels[0].enabled is False and len(tab.channels) == 2
+
+
+def test_a_run_cannot_be_used_again_while_another_is_under_way(make_tab, tmp_path):
+    messages = [FakeMessage(id=n, media=document_media(f"f{n}.pdf", size=5)) for n in range(1, 40)]
+    tab, recorder, _client = started_tab(make_tab, tmp_path, messages, download_delay=0.05)
+    tab._action_button.emit("clicked")
+    assert tab.running and tab.use_history_entry(entry_of()) is False
+    assert recorder.toasts[-1] == "Wait for the current job to finish."
+    tab.cancel()
+    assert pump(lambda: not tab.running)
+

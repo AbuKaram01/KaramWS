@@ -3,9 +3,12 @@
 
 """What the Telegram tab shows for what the archiver reports: pure functions, so they can be tested without a window."""
 
+from ..core.history import TelegramHistoryEntry
 from ..telegram import ArchiveEvent, ArchiveResult, ArchiveStats, EventKind, Outcome, SaveMode
 from ..telegram.batch import JobResult
-from .presentation import EventRow
+from ..telegram.channels import describe_profile
+from ..telegram.history import profile_from_entry
+from .presentation import EventRow, format_when, outcome_label
 
 _ICONS = {
     EventKind.SAVED: "object-select-symbolic",
@@ -83,4 +86,19 @@ def batch_notification(results: list[JobResult]) -> tuple[str, str]:
     """The title and the text of the desktop notification shown when a run of several channels ends."""
     total = sum_stats(*(r.result.stats for r in results))
     return f"KaramWS: {batch_headline(results)}", summarize_stats(total, SaveMode.BOTH)
+
+
+def describe_telegram_entry(entry: TelegramHistoryEntry) -> EventRow:
+    """The row of a channel's run in the history: the channel, when, what was counted and how it ended."""
+    mode = profile_from_entry(entry).mode
+    stats = ArchiveStats(
+        messages=entry.messages, texts=entry.texts, files=entry.files, skipped=entry.skipped, failed=entry.failed,
+    )
+    subtitle = f"{format_when(entry.started_at)} · {summarize_stats(stats, mode)}{outcome_label(entry.outcome)}"
+    return EventRow(entry.channel, subtitle, "mail-send-symbolic")
+
+
+def telegram_entry_tooltip(entry: TelegramHistoryEntry) -> str:
+    """What the mouse shows over the row: the channel, how it was set up, and its folder."""
+    return "\n".join([entry.channel, describe_profile(profile_from_entry(entry)), entry.output_dir])
 

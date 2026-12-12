@@ -43,6 +43,10 @@ folder. A channel that cannot be opened is reported and the next one goes on. **
 what it saved, and leaves the rest unstarted. The play button of a channel saves only that channel, even if it is
 switched off. The channels and their settings are kept in `telegram_channels.json` in the data folder.
 
+Every channel that ends is recorded in the **History** (main menu), next to the jobs of articles, with its counts, how
+it ended and how it was set up. Its button *Use these settings again* opens the channel with the same settings (to
+edit it if it is in the list, to add it if it is not). Preferences decide whether a history is kept and how long it is.
+
 Each channel gets its own folder, `<folder>/<channel>/`, with `messages.txt` (every message with its views, reactions,
 date and link) and `files/`. You can limit the files to some types, which you tick in a list (documents, images, video, audio, archives, programs;
 with a search, and a box to add a type that is not in it, such as `djvu`), or to names that have one of some words.

@@ -7,7 +7,7 @@ from gi.repository import Adw, Gio, GObject, Gtk
 
 from .. import winsupport
 from ..config import AppConfig, update_saved_config
-from ..core.history import HistoryEntry
+from ..core.history import HistoryEntry, TelegramHistoryEntry
 from .history_dialog import HistoryDialog
 from .tabs.articles_tab import ArticlesTab
 from .tabs.base import Host
@@ -42,7 +42,9 @@ class MainWindow(Adw.ApplicationWindow):
 
         host = Host(self.show_toast, self._notify_finished, self._open_folder)
         self._articles = ArticlesTab(host, application.history, self._refresh_history_dialog)
-        self._telegram = TelegramTab(host)
+        self._telegram = TelegramTab(
+            host, history=application.history, on_history_recorded=self._refresh_history_dialog,
+        )
 
         self._stack = Adw.ViewStack()
         self._stack.add_titled_with_icon(self._articles, ARTICLES_TAB, "Articles", "text-x-generic-symbolic")
@@ -113,8 +115,14 @@ class MainWindow(Adw.ApplicationWindow):
         if name == TELEGRAM_TAB:
             self._telegram.refresh_account()
 
-    def _use_history_entry(self, entry: HistoryEntry) -> bool:
-        """Put an entry of the history back in the Articles tab (and show it)."""
+    def _use_history_entry(self, entry: HistoryEntry | TelegramHistoryEntry) -> bool:
+        """Put an entry of the history back where it came from (and show that tab): the links in the Articles tab,
+        a channel as one to add or edit in the Telegram tab."""
+        if isinstance(entry, TelegramHistoryEntry):
+            if not self._telegram.use_history_entry(entry):
+                return False
+            self.show_tab(TELEGRAM_TAB)
+            return True
         if not self._articles.use_history_entry(entry):
             return False
         self.show_tab(ARTICLES_TAB)

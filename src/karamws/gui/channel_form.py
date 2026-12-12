@@ -146,7 +146,7 @@ class ChannelDialog(Adw.Dialog):
         on_extras_changed: Callable[[TypeSelection], None] = lambda selection: None,
     ) -> None:
         super().__init__(
-            title="Edit Channel" if profile else "Add Channel", content_width=520, content_height=720,
+            title="Edit Channel" if profile and profile.id else "Add Channel", content_width=520, content_height=720,
         )
         self._enabled = profile.enabled if profile else True
         self._validate = validate

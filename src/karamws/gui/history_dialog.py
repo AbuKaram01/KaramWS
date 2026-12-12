@@ -7,8 +7,9 @@ from collections.abc import Callable
 
 from gi.repository import Adw, Gtk
 
-from ..core.history import HistoryEntry, HistoryStore
+from ..core.history import HistoryEntry, HistoryStore, TelegramHistoryEntry
 from .presentation import describe_history_entry
+from .telegram_presentation import describe_telegram_entry, telegram_entry_tooltip
 from .widgets import confirm_clear_history
 
 _PAGE_EMPTY, _PAGE_LIST = "empty", "list"
@@ -25,15 +26,15 @@ class HistoryDialog(Adw.Dialog):
 
     Args:
         history: Where the jobs are kept.
-        on_use_again: Called with an entry when the user wants to run it again. Returns whether it was applied (it
-            is not while a job is running); the dialog closes when it was.
+        on_use_again: Called with an entry (of articles or of a Telegram channel) when the user wants to run it again.
+            Returns whether it was applied (it is not while a job is running); the dialog closes when it was.
         on_open_folder: Called with the folder of an entry.
     """
 
     def __init__(
         self,
         history: HistoryStore,
-        on_use_again: Callable[[HistoryEntry], bool],
+        on_use_again: Callable[[HistoryEntry | TelegramHistoryEntry], bool],
         on_open_folder: Callable[[str], None],
     ) -> None:
         super().__init__(title="History", content_width=520, content_height=560)
@@ -74,24 +75,28 @@ class HistoryDialog(Adw.Dialog):
         self._stack.set_visible_child_name(_PAGE_LIST if entries else _PAGE_EMPTY)
         self._clear_button.set_sensitive(bool(entries))
 
-    def _build_row(self, entry: HistoryEntry) -> Adw.ActionRow:
-        shown = describe_history_entry(entry)
+    def _build_row(self, entry: HistoryEntry | TelegramHistoryEntry) -> Adw.ActionRow:
+        if isinstance(entry, TelegramHistoryEntry):
+            shown, tooltip, again = describe_telegram_entry(entry), telegram_entry_tooltip(entry), "settings"
+        else:
+            shown, tooltip, again = describe_history_entry(entry), "\n".join([*entry.urls, entry.output_dir]), "links"
         row = Adw.ActionRow(
-            title=shown.title, subtitle=shown.subtitle, use_markup=False, title_lines=1, subtitle_lines=1,
-            tooltip_text="\n".join([*entry.urls, entry.output_dir]),
+            title=shown.title, subtitle=shown.subtitle, use_markup=False, title_lines=1,
+            subtitle_lines=2 if again == "settings" else 1,  # a channel's counts and how it ended are long: two lines
+            tooltip_text=tooltip,
         )
         row.add_prefix(Gtk.Image.new_from_icon_name(shown.icon_name))
-        row.add_suffix(_icon_button("view-refresh-symbolic", "Use these links again", lambda: self._use(entry)))
+        row.add_suffix(_icon_button("view-refresh-symbolic", f"Use these {again} again", lambda: self._use(entry)))
         open_folder = lambda: self._on_open_folder(entry.output_dir)  # noqa: E731
         row.add_suffix(_icon_button("folder-open-symbolic", "Open the folder", open_folder))
         row.add_suffix(_icon_button("user-trash-symbolic", "Remove from the history", lambda: self._forget(entry)))
         return row
 
-    def _use(self, entry: HistoryEntry) -> None:
+    def _use(self, entry: HistoryEntry | TelegramHistoryEntry) -> None:
         if self._on_use_again(entry):
             self.close()
 
-    def _forget(self, entry: HistoryEntry) -> None:
+    def _forget(self, entry: HistoryEntry | TelegramHistoryEntry) -> None:
         self._history.delete(entry.id)
         self.refresh()
 
